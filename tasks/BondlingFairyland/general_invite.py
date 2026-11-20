@@ -18,6 +18,7 @@ from tasks.BondlingFairyland.assets import BondlingFairylandAssets
 
 from module.logger import logger
 from module.atom.ocr import RuleOcr
+from module.atom.image import RuleImage
 from module.exception import GameStuckError
 
 
@@ -65,6 +66,16 @@ def wind_rain_btwd_candidate(columns):
                 if 0 < sy - ny < 55 and abs(sx - nx) < 100:
                     matches.append((int(nx + roi[0]), int(ny + roi[1])))
     return matches[0] if len(matches) == 1 else None
+
+
+def bondling_partner_selected(image, point):
+    x, y = point
+    left = 315 if x < 640 else 640
+    top = max(160, int(y) - 40)
+    marker = RuleImage(roi_front=(895,373,33,32), roi_back=(left,top,325,80),
+                       threshold=.9, method='Template matching',
+                       file='./tasks/Component/GeneralInvite/gi/gi_selected.png')
+    return marker.match(image)
 
 
 class FriendList(str, Enum):
@@ -358,11 +369,13 @@ class GeneralInvite(BaseTask, BondlingFairylandAssets, GeneralInviteAssets):
             if point is None:
                 logger.warning('Cannot uniquely confirm configured partner on the target server; no invitation selected')
                 return False
+            if bondling_partner_selected(self.device.image, point):
+                return True
             self.device.click(*point, control_name='invite_btwd_wind_rain')
             for _ in range(4):
                 sleep(0.3)
                 self.screenshot()
-                if self.appear(self.I_SELECTED):
+                if bondling_partner_selected(self.device.image, point):
                     logger.info('Selected configured partner on the target server')
                     return True
             raise GameStuckError('Configured partner selection not confirmed; do not send invitation')

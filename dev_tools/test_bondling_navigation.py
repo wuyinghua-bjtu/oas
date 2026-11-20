@@ -8,12 +8,22 @@ import numpy as np
 from module.exception import GameStuckError
 from tasks.GameUi.assets import GameUiAssets
 from tasks.BondlingFairyland.script_task import ScriptTask
-from tasks.BondlingFairyland.general_invite import bondling_capacity_confirm
+from tasks.BondlingFairyland.general_invite import bondling_capacity_confirm, bondling_partner_selected
 from tasks.BondlingFairyland.battle import BondlingBattle
 from tasks.BondlingFairyland.config import BondlingMode
 
 
 class BondlingNavigationTests(unittest.TestCase):
+    def test_selection_must_belong_to_target_row_and_column(self):
+        from tasks.Component.GeneralInvite.assets import GeneralInviteAssets
+        marker = GeneralInviteAssets.I_SELECTED.image
+        image = np.zeros((720, 1280, 3), dtype=np.uint8)
+        self.assertFalse(bondling_partner_selected(image, (478,210)))
+        image[182:214, 602:635] = marker
+        self.assertTrue(bondling_partner_selected(image, (478,210)))
+        self.assertFalse(bondling_partner_selected(image, (800,210)))
+        self.assertFalse(bondling_partner_selected(image, (478,310)))
+
     def test_fast_member_takeover_uses_bondling_battle_even_on_capture_failure(self):
         for captured in (False, True):
             with self.subTest(captured=captured):
