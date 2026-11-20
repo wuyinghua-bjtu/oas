@@ -115,6 +115,7 @@ class BondlingNavigationTests(unittest.TestCase):
         task.switch_soul = Mock()
         task.screenshot = Mock()
         task.appear = Mock(return_value=False)
+        task.is_in_battle = Mock(return_value=False)
         task.ui_get_current_page = Mock()
         task.ui_goto = Mock(return_value=False)
         task.goto_ball_area = Mock()

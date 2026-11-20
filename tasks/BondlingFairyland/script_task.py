@@ -39,6 +39,11 @@ class ScriptTask(GameUi, GeneralInvite, GeneralRoom, BondlingBattle, SwitchSoul,
     def run(self):
         cong = self.config.bondling_fairyland
         self.screenshot()
+        if self.is_in_battle():
+            logger.info('Resume existing bondling battle before task navigation')
+            self.limit_count = cong.bondling_config.limit_count
+            self.run_battle(cong.battle_config, limit_count=self.limit_count)
+            self.screenshot()
         if self.appear(self.I_GI_IN_ROOM):
             self.exit_room()
 
