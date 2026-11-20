@@ -9,6 +9,7 @@ from cached_property import cached_property
 from datetime import datetime
 from datetime import timedelta, time
 from module.base.timer import Timer
+from module.atom.click import RuleClick
 from module.exception import TaskEnd, GameStuckError
 from module.logger import logger
 from tasks.BondlingFairyland.assets import BondlingFairylandAssets
@@ -33,6 +34,7 @@ class BondlingNumberMax(Exception):
 
 
 class ScriptTask(GameUi, GeneralInvite, GeneralRoom, BondlingBattle, SwitchSoul, BondlingFairylandAssets, RichManAssets):
+    C_STONE_1 = RuleClick(roi_front=(229,470,30,40), roi_back=(229,470,30,40), name='stone_1')
     ball_pos_list = [None, None, None, None, None]  # 用于记录每一个位置的球是否出现
     first_catch = True  # 用于记录是否是第一次捕捉
 
