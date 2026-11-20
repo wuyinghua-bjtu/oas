@@ -15,7 +15,7 @@ from tasks.BondlingFairyland.config import BondlingMode
 
 class BondlingNavigationTests(unittest.TestCase):
     def test_tomb_guard_entry_uses_current_visible_icon(self):
-        self.assertEqual(ScriptTask.C_STONE_1.roi_front, [229,470,30,40])
+        self.assertEqual(tuple(ScriptTask.C_STONE_1.roi_front), (229,470,30,40))
 
     def test_selection_must_belong_to_target_row_and_column(self):
         from tasks.Component.GeneralInvite.assets import GeneralInviteAssets
