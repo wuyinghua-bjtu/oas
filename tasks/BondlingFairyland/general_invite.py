@@ -78,6 +78,19 @@ def bondling_partner_selected(image, point):
     return marker.match(image)
 
 
+def bondling_exit_confirm(image):
+    reader = RuleOcr(roi=(400,260,470,230), area=(400,260,470,230), mode='Full',
+                     method='Default', keyword='', name='bondling_exit_confirm')
+    rows = reader.detect_and_ocr(image)
+    if not any('确认退出组队面板' in ''.join(row.ocr_text.split()) for row in rows):
+        return None
+    confirms = [row for row in rows if row.ocr_text.strip() == '确定']
+    if len(confirms) != 1 or not any(row.ocr_text.strip() == '取消' for row in rows):
+        return None
+    x, y = confirms[0].box.mean(axis=0)
+    return int(x + 400), int(y + 260)
+
+
 class FriendList(str, Enum):
     RECENT_FRIEND = 'recent_friend'
     GUILD_FRIEND = 'guild_friend'
@@ -234,6 +247,11 @@ class GeneralInvite(BaseTask, BondlingFairylandAssets, GeneralInviteAssets):
         timeout = Timer(15).start()
         while not timeout.reached():
             self.screenshot()
+            point = bondling_exit_confirm(self.device.image)
+            if point is not None:
+                self.device.click(*point, control_name='bondling_exit_room_confirm')
+                sleep(.5)
+                continue
             if self.appear_then_click(self.I_GI_SURE, interval=0.5):
                 continue
             # The destination page also has a yellow back button. Once the

@@ -38,6 +38,9 @@ class ScriptTask(GameUi, GeneralInvite, GeneralRoom, BondlingBattle, SwitchSoul,
 
     def run(self):
         cong = self.config.bondling_fairyland
+        self.screenshot()
+        if self.appear(self.I_GI_IN_ROOM):
+            self.exit_room()
 
         if cong.bondling_config.check_enable:
             logger.hr('第一步, 检查契忆数量', 2)

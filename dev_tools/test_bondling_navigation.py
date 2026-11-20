@@ -113,6 +113,8 @@ class BondlingNavigationTests(unittest.TestCase):
         task.config = SimpleNamespace(bondling_fairyland=SimpleNamespace(
             bondling_config=SimpleNamespace(check_enable=False)))
         task.switch_soul = Mock()
+        task.screenshot = Mock()
+        task.appear = Mock(return_value=False)
         task.ui_get_current_page = Mock()
         task.ui_goto = Mock(return_value=False)
         task.goto_ball_area = Mock()
