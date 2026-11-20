@@ -14,6 +14,16 @@ from tasks.BondlingFairyland.config import BondlingMode
 
 
 class BondlingNavigationTests(unittest.TestCase):
+    def test_stale_capture_cleanup_requires_capture_and_help_controls(self):
+        for on_page, help_visible in ((False, True), (True, False), (True, True)):
+            task = ScriptTask.__new__(ScriptTask)
+            task.screenshot = Mock()
+            task.in_catch_ui = Mock(return_value=on_page)
+            task.appear = Mock(return_value=help_visible)
+            task.ui_click = Mock(return_value=True)
+            self.assertEqual(task.leave_stale_capture_page(), on_page and help_visible)
+            self.assertEqual(task.ui_click.call_count, int(on_page and help_visible))
+
     def test_tomb_guard_entry_uses_current_visible_icon(self):
         self.assertEqual(tuple(ScriptTask.C_STONE_1.roi_front), (229,470,30,40))
 
@@ -120,6 +130,7 @@ class BondlingNavigationTests(unittest.TestCase):
         task.appear = Mock(return_value=False)
         task.is_in_battle = Mock(return_value=False)
         task.ui_get_current_page = Mock()
+        task.leave_stale_capture_page = Mock(return_value=False)
         task.ui_goto = Mock(return_value=False)
         task.goto_ball_area = Mock()
         with self.assertRaisesRegex(GameStuckError, 'before battle preparation'):

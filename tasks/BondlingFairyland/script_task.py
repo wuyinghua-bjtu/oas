@@ -48,6 +48,7 @@ class ScriptTask(GameUi, GeneralInvite, GeneralRoom, BondlingBattle, SwitchSoul,
             self.screenshot()
         if self.appear(self.I_GI_IN_ROOM):
             self.exit_room()
+        self.leave_stale_capture_page()
 
         if cong.bondling_config.check_enable:
             logger.hr('第一步, 检查契忆数量', 2)
@@ -112,6 +113,15 @@ class ScriptTask(GameUi, GeneralInvite, GeneralRoom, BondlingBattle, SwitchSoul,
                 self.run_member()
             case _:
                 logger.error(f'Unknown user status: {cong.bondling_config.user_status}')
+
+    def leave_stale_capture_page(self):
+        self.screenshot()
+        if not self.in_catch_ui() or not self.appear(self.I_BALL_HELP):
+            return False
+        logger.info('Leave stale capture page before selecting configured bondling')
+        if not self.ui_click(self.I_BACK_Y, self.I_BF_STORE, timeout=15):
+            raise GameStuckError('Failed to leave stale bondling capture page')
+        return True
 
     def run_leader(self):
         """  点击 求援， 组队模式  """
