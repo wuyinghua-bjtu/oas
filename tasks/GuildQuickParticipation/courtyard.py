@@ -29,6 +29,20 @@ def affairs_page_visible(task):
             and task.appear(LoginHandler.I_DAILY))
 
 
+def claimed_rewards_visible(task):
+    def text(box):
+        reader = RuleOcr(roi=box, area=box, mode='Full', method='Default',
+                         keyword='', name='guild_claimed_rewards')
+        return ''.join(row.ocr_text for row in reader.detect_and_ocr(task.device.image)).replace(' ', '')
+    if '领取成功' in text((275,15,260,75)):
+        return True
+    if '点击空白处关闭' not in text((470,660,350,55)):
+        return False
+    rewards = text((300,100,550,500))
+    return sum(label in rewards for label in ('体力食盒', '阴阳寮体力补给', '经验酒壶',
+                                              '永久勾玉卡', '赠送好友红心', '每日体力补给')) >= 1
+
+
 def return_from_courtyard_affairs(task, timeout=25):
     """Close the confirmed affairs page and verify the courtyard."""
     deadline=monotonic()+timeout
@@ -44,7 +58,7 @@ def return_from_courtyard_affairs(task, timeout=25):
     while monotonic()<deadline:
         task.screenshot()
         claimed=''.join(item.ocr_text for item in claimed_reader.detect_and_ocr(task.device.image)).replace(' ','')
-        if '领取成功' in claimed:
+        if '领取成功' in claimed or claimed_rewards_visible(task):
             task.device.click(640,690,control_name='guild_courtyard_claimed_close')
             sleep(.5)
             continue
@@ -110,11 +124,15 @@ def complete_courtyard_affairs(config, device, timeout=90):
                          mode='Full',method='Default',keyword='',name='guild_courtyard_manual_task')
     while monotonic() < deadline:
         handler.screenshot()
+        if claimed_rewards_visible(handler):
+            device.click(640,690,control_name='guild_courtyard_claimed_close')
+            sleep(.5)
+            continue
         fortune = RuleOcr(roi=(450,100,340,445), area=(450,100,340,445), mode='Full',
                           method='Default', keyword='', name='guild_daily_fortune')
         text = ''.join(row.ocr_text for row in fortune.detect_and_ocr(device.image)).replace(' ', '')
         if '累计奖励' in text and re.search(r'第\d+签', text):
-            device.click(640,690,control_name='guild_daily_fortune_close')
+            device.click(870,108,control_name='guild_daily_fortune_close')
             device.stuck_record_clear()
             sleep(.5)
             continue
