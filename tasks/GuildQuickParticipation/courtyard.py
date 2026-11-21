@@ -39,6 +39,8 @@ def return_from_courtyard_affairs(task, timeout=25):
                             method='Default',keyword='',name='guild_courtyard_reward_continue')
     claimed_reader=RuleOcr(roi=(275,15,260,75),area=(275,15,260,75),mode='Full',
                            method='Default',keyword='',name='guild_courtyard_claimed')
+    from tasks.GotoMain.script_task import ScriptTask as GotoMainTask
+    menu_frames = 0
     while monotonic()<deadline:
         task.screenshot()
         claimed=''.join(item.ocr_text for item in claimed_reader.detect_and_ocr(task.device.image)).replace(' ','')
@@ -60,6 +62,14 @@ def return_from_courtyard_affairs(task, timeout=25):
         affairs_visible=affairs_page_visible(task)
         if not affairs_visible and (task.appear(COURTYARD_GUILD) or task.appear(task.I_CHECK_MAIN)):
             return True
+        if not affairs_visible and GotoMainTask._main_menu_visible(task):
+            menu_frames += 1
+            if menu_frames >= 2:
+                task.ui_current = page_main
+                return True
+            sleep(.5)
+            continue
+        menu_frames = 0
         if affairs_visible and monotonic()-last_back>=3:
             task.device.click(43,37,control_name='guild_courtyard_back')
             last_back=monotonic()
