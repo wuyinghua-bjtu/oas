@@ -713,6 +713,8 @@ class ScriptTask(TeamTask):
             # Reload at this boundary, after battles, to pick up post-work fixes.
             import importlib
             from tasks.GroupedAwakening import post_guild
+            from tasks.GuildQuickParticipation import courtyard
+            importlib.reload(courtyard)
             primary_settings = players[0].device.config.script.device
             original_control = primary_settings.control_method
             try:
