@@ -119,5 +119,14 @@ class PairBattleTests(unittest.TestCase):
                    side_effect=lambda frame, kind: kind == 'guard_entry' and kind in frame):
             self.assertTrue(pair._advance(side, guardian=True))
 
+    def test_observed_statistics_ocr_variant_is_dismissed(self):
+        from types import SimpleNamespace
+        pair = PairBattle(Device(), Device())
+        self.reader.return_value.detect_and_ocr.return_value = [
+            SimpleNamespace(ocr_text='防害排名 得经验 EXP+86625 点击空白区域继续')]
+        self.assertFalse(pair._advance(pair.apprentice))
+        self.assertTrue(pair.apprentice.win_seen)
+        self.assertEqual(pair.apprentice.device.clicks, [(640, 695)])
+
 
 if __name__ == '__main__': unittest.main()

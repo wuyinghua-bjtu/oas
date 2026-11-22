@@ -86,8 +86,9 @@ class PairBattle:
             reader = RuleOcr(roi=(80, 120, 1120, 595), area=(80, 120, 1120, 595),
                              mode='Full', method='Default', keyword='', name='guardian_settlement')
             words = ''.join(row.ocr_text for row in reader.detect_and_ocr(frame)).replace(' ', '')
-            if ('点击空白区域继续' in words and '伤害排名' in words
-                    and ('获得经验' in words or '获得金币' in words)):
+            if ('点击空白区域继续' in words
+                    and any(title in words for title in ('伤害排名', '防害排名'))
+                    and any(reward in words for reward in ('获得经验', '得经验', '获得金币'))):
                 side.win_seen = True
                 self._click(side, 640, 695, 'mentorship_statistics_continue', interval=1.5)
                 return False
