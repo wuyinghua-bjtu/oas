@@ -256,8 +256,9 @@ class ScriptTask(GameUi, FindJadeAssets):
                         close_count[0]+=1
                     return clicked
                 switcher.try_close_unknown_page=bounded_close_unknown
-                from tasks.FindJade.navigation import SupportServerSwitch
+                from tasks.FindJade.navigation import SupportServerSwitch, support_server_selector
                 switcher.C_SA_LOGIN_FORM_SWITCH_SVR_BTN=SupportServerSwitch()
+                switcher.O_SA_CHECK_SELECT_SVR = support_server_selector()
                 switcher.server_switch_interval=3
                 switcher.server_switch_timeout=20
                 switcher.character_list_stable_reads=3

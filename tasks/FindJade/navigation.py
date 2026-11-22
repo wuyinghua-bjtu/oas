@@ -3,6 +3,12 @@ from module.atom.ocr import RuleOcr
 from module.exception import GameStuckError
 
 
+def support_server_selector():
+    box = (200, 125, 170, 70)
+    return RuleOcr(roi=box, area=box, mode='Full', method='Default',
+                   keyword='已有角色', name='support_server_selector')
+
+
 class SupportServerSwitch(RuleOcr):
     def __init__(self):
         box=(710,485,105,80)
