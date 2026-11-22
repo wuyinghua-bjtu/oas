@@ -109,7 +109,8 @@ def _set_souls_lock(task, device, locked):
             time.sleep(.8)
         else:
             time.sleep(.2)
-    raise RuntimeError('徒弟御魂阵容锁定状态未确认')
+    logger.warning('徒弟御魂锁定控件未识别，不点击未知位置；逐场核验战斗与结算')
+    return False
 
 
 def _save(path, record):
@@ -205,7 +206,9 @@ def run_apprentice_souls(config, device, rounds=15, day=None, character=local_te
                 if task.is_in_real_battle(False) or task.battle_result_visible():
                     record.update(preparing=False, pending=True)
                     _save(path, record)
-                    raise RuntimeError('协战检查前已进入战斗，进度标记为待核对')
+                    logger.warning('指定御魂壹层已进入战斗，核验本场结算，不重复启动')
+                    assist_verified = True
+                    break
                 if task.I_PREPARE_HIGHLIGHT.match(device.image):
                     assist_state, card = _assist_card(device.image)
                     if assist_state == 'deployed':
