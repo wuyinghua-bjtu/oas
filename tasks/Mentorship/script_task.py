@@ -149,7 +149,10 @@ class ScriptTask(BaseTask):
                 device.stuck_record_clear()
                 device.click_record_clear()
                 player.step('切换指定徒弟重试', 300)
-                self.read_identity(player, device, recover_game=True, wait=60)
+                actual = self.read_identity(player, device, recover_game=True, wait=60)
+                if isinstance(account.character, str) and actual == account.character:
+                    logger.info('徒弟切号重试前已核对目标角色，继续师徒任务')
+                    return True
         return False
 
     def read_identity(self, player, device, recover_game=True, wait=120):

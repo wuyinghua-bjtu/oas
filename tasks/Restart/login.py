@@ -99,6 +99,7 @@ class LoginHandler(BaseTask, RestartAssets, GameUiAssets, GeneralBuffAssets):
             main_visible = self.appear(self.I_CHECK_MAIN)
             records_visible = self.appear(self.I_MAIN_GOTO_SHIKIGAMI_RECORDS)
             courtyard_visible = (buff_visible
+                                 or (main_visible and records_visible)
                                  or ((main_visible or records_visible)
                                      and self.appear(WantedQuestsAssets.I_WQ_SEAL)))
             if courtyard_visible:

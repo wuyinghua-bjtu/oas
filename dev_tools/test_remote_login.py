@@ -199,9 +199,23 @@ class RemoteLoginSchedulerTests(unittest.TestCase):
 
 
 class RemoteLoginLoopTests(unittest.TestCase):
+    def test_courtyard_without_buff_or_bounty_icon_finishes_login(self):
+        login = self.login()
+        login.appear = Mock(side_effect=lambda rule, **kwargs: rule in (
+            login.I_CHECK_MAIN, login.I_MAIN_GOTO_SHIKIGAMI_RECORDS))
+        confirm, orientation = Mock(), Mock()
+        confirm.start.return_value = confirm
+        confirm.reached.side_effect = [False, True]
+        orientation.reached.return_value = False
+        with patch(LOGIN_MODULE + '.Timer', side_effect=[confirm, orientation]):
+            self.assertTrue(login._app_handle_login())
+        self.assertEqual(login.screenshot.call_count, 2)
+        login.ocr_appear_click.assert_not_called()
+
     def login(self):
         login = object.__new__(LoginHandler)
         login.device = Mock()
+        login.device.click_record = []
         login.device.last_screenshot_black = False
         login.config = SimpleNamespace(restart=SimpleNamespace(
             harvest_config=SimpleNamespace(enable=False)))
@@ -237,8 +251,8 @@ class RemoteLoginLoopTests(unittest.TestCase):
         with patch(LOGIN_MODULE + '.Timer', side_effect=[confirm, orientation]), \
                 patch(LOGIN_MODULE + '.time.sleep') as sleep:
             self.assertIs(login._app_handle_login(), True)
-        confirm.reset.assert_called_once()
         self.assertEqual(frame['number'], 5)
+        self.assertEqual(confirm.reset.call_count, 4)
         self.assertFalse(any(number == 2 for number, _ in observations))
         # Frame 2 began with login_success=True; loss must clear it so that
         # orientation is checked again on frames 3 and 4, not only frame 1.

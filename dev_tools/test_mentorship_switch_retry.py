@@ -11,7 +11,7 @@ class SwitchRetryTests(unittest.TestCase):
         task = SimpleNamespace(read_identity=Mock())
         device = Mock()
         player = Mock()
-        account = object()
+        account = SimpleNamespace(character='TestApprentice')
         with patch('tasks.Mentorship.script_task.FindJade.switch_support_account',
                    side_effect=results) as switch:
             result = ScriptTask.switch_apprentice(task, player, device, account)
@@ -38,6 +38,14 @@ class SwitchRetryTests(unittest.TestCase):
         result, task, switch = self.run_switch([True])
         self.assertTrue(result)
         task.read_identity.assert_not_called()
+
+    def test_recovered_target_does_not_switch_again(self):
+        task = SimpleNamespace(read_identity=Mock(return_value='TestApprentice'))
+        account = SimpleNamespace(character='TestApprentice')
+        with patch('tasks.Mentorship.script_task.FindJade.switch_support_account',
+                   side_effect=GameStuckError('Wait too long')) as switch:
+            self.assertTrue(ScriptTask.switch_apprentice(task, Mock(), Mock(), account))
+        self.assertEqual(switch.call_count, 1)
 
     def test_mentor_login_recovery_precedes_identity_rejection(self):
         import inspect
