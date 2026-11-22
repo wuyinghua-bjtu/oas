@@ -12,6 +12,7 @@ from module.device.app_control import AppControl
 from module.exception import (ScriptEnd, TaskEnd, GameSessionExpiredError,
                              GameNotRunningError, GameStuckError)
 from module.logger import logger
+from module.atom.ocr import RuleOcr
 from tasks.base_task import BaseTask
 from tasks.TripleAwakening.device import TeamDevice
 from tasks.TripleAwakening.script_task import MANAGER, Participant
@@ -187,6 +188,15 @@ class ScriptTask(BaseTask):
                     return None
                 time.sleep(3)
             try:
+                device.screenshot()
+                box = (400, 190, 480, 525)
+                reader = RuleOcr(roi=box, area=box, mode='Full', method='Default',
+                                 keyword='', name='mentorship_new_feature')
+                words = ''.join(row.ocr_text for row in reader.detect_and_ocr(device.image)).replace(' ', '')
+                if all(text in words for text in ('同心队', '新功能', '点击空白处关闭')):
+                    device.click(900, 600, control_name='mentorship_close_new_feature')
+                    time.sleep(.5)
+                    device.screenshot()
                 if player.ui_page_appear(page_login):
                     logger.warning(f'{name}: 游戏停在登录页，交给切号处理')
                     return None
