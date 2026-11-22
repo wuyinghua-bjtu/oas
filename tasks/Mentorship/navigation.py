@@ -24,7 +24,7 @@ def go_activity_menu(config, device, timeout=15):
     if detect(device.image, 'guard_entry'):
         return True
     ui = GameUi(config, device)
-    if not ui.ui_goto_page(page_exploration, timeout=30):
+    if not ui.ui_goto_page(page_exploration, timeout=90):
         return False
     device.screenshot()
     point = _youkai_entry(device.image)

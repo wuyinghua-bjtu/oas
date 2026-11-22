@@ -33,7 +33,7 @@ def apply_mentor_soul_preset(config, device):
     """Apply the verified 师徒 preset in the first group before fighting."""
     task = SoulTask(config, device)
     task.ui_get_current_page()
-    _require(task.ui_goto_page(page_shikigami_records, timeout=30), '无法打开师父式神录')
+    _require(task.ui_goto_page(page_shikigami_records, timeout=90), '无法打开师父式神录')
     task.click_preset()
     task.click(task.C_SOU_GROUP_1)
     time.sleep(1)
@@ -126,11 +126,11 @@ def run_verified_daily(config, mentor, apprentice, name, day=None, apprentice_co
             enabled = []
             in_room = False
             try:
-                _require(ui.ui_goto_page(page_main, timeout=30), '无法返回庭院开启加成')
+                _require(ui.ui_goto_page(page_main, timeout=90), '无法返回庭院开启加成')
                 for buff in (prefix + '_50', prefix + '_100'):
                     enabled.append(buff)
                     _require(buffs.set(buff, True), f'未确认开启 {buff}')
-                _require(ui.ui_goto_page(page_team, timeout=30), '无法打开组队')
+                _require(ui.ui_goto_page(page_team, timeout=90), '无法打开组队')
                 # A list OCR hit is not proof that its row became selected:
                 # the viewport can shift while scrolling. Re-find the row and
                 # confirm the selected page title before creating a room.
