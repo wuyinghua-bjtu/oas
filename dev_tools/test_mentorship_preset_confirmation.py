@@ -20,7 +20,7 @@ class PresetConfirmationTests(unittest.TestCase):
                 patch('tasks.Mentorship.daily_device.RuleImage') as image, \
                 patch('tasks.Mentorship.daily_device.SwitchSoul.preset_already_equipped', return_value=True) as equipped, \
                 patch('tasks.Mentorship.daily_device.time.sleep'):
-            image.return_value.coord.return_value = (991,472)
+            image.return_value.roi_front = (979,460,24,24)
             self.assertTrue(apply_mentor_soul_preset(Mock(), device))
         equipped.assert_called_once_with(task)
         task.preset_already_equipped.assert_not_called()

@@ -50,8 +50,11 @@ def apply_mentor_soul_preset(config, device):
                        roi_back=(962, y - 25, 58, 50), threshold=.8,
                        method='Template matching', file=task.I_SOU_SWITCH_3.file)
     _require(task.appear(target), '师徒御魂预设应用按钮未确认')
-    device.click(*target.coord(), control_name='mentorship_apply_preset')
-    deadline = time.monotonic() + 12
+    left, top, width, height = target.roi_front
+    point = (int(left + width / 2), int(top + height / 2))
+    device.click(*point, control_name='mentorship_apply_preset')
+    deadline = time.monotonic() + 30
+    next_click = time.monotonic() + 5
     confirm = RuleOcr(roi=(405,270,470,90), area=(405,270,470,90), mode='Full',
                       method='Default', keyword='', name='mentorship_preset_confirmation')
     while time.monotonic() < deadline:
@@ -70,6 +73,9 @@ def apply_mentor_soul_preset(config, device):
             device.screenshot()
             _require(task.appear(task.I_SOU_TEAM_PRESENT), '御魂切换后界面未确认')
             return True
+        if time.monotonic() >= next_click and task.appear(target):
+            device.click(*point, control_name='mentorship_apply_preset')
+            next_click = time.monotonic() + 5
         time.sleep(.3)
     raise RuntimeError('无法确认师徒御魂预设已装备')
 
@@ -86,7 +92,8 @@ def run_verified_daily(config, mentor, apprentice, name, day=None, apprentice_co
     if not selected_activities or selected_activities - {'guardian', 'experience', 'gold', 'tako', 'souls'}:
         raise ValueError('师徒活动范围无效')
     day = day or date.today()
-    apply_mentor_soul_preset(config, mentor)
+    if selected_activities != frozenset({'souls'}):
+        apply_mentor_soul_preset(config, mentor)
     ui = GameUi(config, mentor)
     rooms = GeneralRoom(config, mentor)
     name_reader = RuleOcr(roi=(0, 0, 1280, 720), area=(0, 0, 1280, 720),
