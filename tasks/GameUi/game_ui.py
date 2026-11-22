@@ -279,6 +279,11 @@ class GameUi(BaseTask, GameUiAssets):
             logger.info(f"{show_paths}")
             # 遍历路径
             found = self._execute_path(path, timeout_timer)
+            if not found and self.ui_current is destination:
+                found = self.ui_page_appear(destination, skip_first_screenshot=False)
+            if found:
+                confirm_timer.wait()
+                return True
             if not found:
                 if close_unknown_timer.reached_and_reset():
                     self.try_close_unknown_page(skip_screenshot=False)
