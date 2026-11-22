@@ -164,7 +164,7 @@ def run_verified_daily(config, mentor, apprentice, name, day=None, apprentice_co
                         room_error = exc
                 failures = []
                 if enabled:
-                    if not ui.ui_goto_page(page_main, timeout=30):
+                    if not ui.ui_goto_page(page_main, timeout=90):
                         raise RuntimeError('无法回庭院，未确认关闭师父加成')
                     for buff in reversed(enabled):
                         try:
@@ -204,7 +204,7 @@ def run_verified_daily(config, mentor, apprentice, name, day=None, apprentice_co
                  '石距剩余次数未确认')
         while current:
             _require(leave_activity_menu(mentor), '无法退出妖气探索')
-            _require(ui.ui_goto_page(page_team, timeout=30), '无法打开石距组队')
+            _require(ui.ui_goto_page(page_team, timeout=90), '无法打开石距组队')
             selected = False
             for _ in range(4):
                 point = rooms.list_find(rooms.L_TEAM_LIST, '石距', max_swipe=6)
