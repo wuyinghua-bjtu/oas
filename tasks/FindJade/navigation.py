@@ -23,4 +23,4 @@ class SupportServerSwitch(RuleOcr):
         x,y,w,h=self.area
         if w<=0 or h<=0:
             raise GameStuckError('Server selector text location is unconfirmed')
-        return 640,int(y+h/2)
+        return int(x+w/2),int(y+h/2)
