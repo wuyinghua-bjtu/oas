@@ -6,6 +6,8 @@ screens can be checked on a weekday. This module is not an OASX entry point.
 from datetime import date
 import time
 from module.atom.ocr import RuleOcr
+from module.atom.image import RuleImage
+from tasks.Component.SwitchSoul.switch_soul import SwitchSoul
 
 from tasks.Component.GeneralInvite.assets import GeneralInviteAssets as Invite
 from tasks.Component.GeneralRoom.general_room import GeneralRoom
@@ -44,13 +46,22 @@ def apply_mentor_soul_preset(config, device):
     _require(len(matches) == 1, '无法唯一确认师徒御魂预设')
     y = int(sum(p[1] for p in matches[0].box) / len(matches[0].box)) + 125
     _require(145 <= y <= 580, '师徒御魂预设被遮挡')
-    device.click(992, y, control_name='mentorship_apply_preset')
+    target = RuleImage(roi_front=(978, y - 13, 25, 26),
+                       roi_back=(962, y - 25, 58, 50), threshold=.8,
+                       method='Template matching', file=task.I_SOU_SWITCH_3.file)
+    _require(task.appear(target), '师徒御魂预设应用按钮未确认')
+    device.click(*target.coord(), control_name='mentorship_apply_preset')
     deadline = time.monotonic() + 12
     confirm = RuleOcr(roi=(405,270,470,90), area=(405,270,470,90), mode='Full',
                       method='Default', keyword='', name='mentorship_preset_confirmation')
     while time.monotonic() < deadline:
         device.screenshot()
-        if task.preset_already_equipped():
+        if SwitchSoul.preset_already_equipped(task):
+            return True
+        if task.appear_then_click(task.I_SOU_SWITCH_SURE, interval=1):
+            time.sleep(.5)
+            task.screenshot()
+            _require(task.appear(task.I_SOU_TEAM_PRESENT), '御魂切换后界面未确认')
             return True
         words = ''.join(r.ocr_text for r in confirm.detect_and_ocr(device.image))
         if '更换' in words and '预设御魂' in words:
