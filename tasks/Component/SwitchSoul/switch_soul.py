@@ -94,7 +94,7 @@ class SwitchSoul(BaseTask, SwitchSoulAssets):
         点击预设
         :return:
         """
-        deadline = Timer(15).start()
+        deadline = Timer(45).start()
         audio_checked = False
         while 1:
             self.screenshot()
@@ -103,8 +103,6 @@ class SwitchSoul(BaseTask, SwitchSoulAssets):
                 if self.dismiss_optional_audio_download():
                     deadline.reset()
                     continue
-            if deadline.reached():
-                raise GameStuckError('Cannot recognize soul preset panel')
             if self.appear(self.I_SOU_SWITCH_1):
                 break
             if self.appear(self.I_SOU_SWITCH_2):
@@ -115,6 +113,8 @@ class SwitchSoul(BaseTask, SwitchSoulAssets):
                 break
             if self.appear(self.I_SOU_TEAM_PRESENT):
                 break
+            if deadline.reached():
+                raise GameStuckError('Cannot recognize soul preset panel')
             if self.appear(self.I_SOUL_PRESET):
                 self.click(self.I_SOUL_PRESET, interval=3)
                 continue
