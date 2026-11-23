@@ -156,7 +156,7 @@ class ScriptTask(WQExplore, SecretScriptTask, WantedQuestsAssets):
             if re == -2:
                 if strict and getattr(self, '_wanted_clue_skipped', False):
                     raise GameStuckError('存在跳过的线索悬赏，无法确认追踪任务全部完成')
-                logger.info("only completed wanted quests remained")
+                logger.info("没有可执行悬赏，已完成或线索悬赏跳过，继续后续调度")
                 return not self._wanted_blocked_rows
             if re == -1:
                 error_count += 1
@@ -502,6 +502,7 @@ class ScriptTask(WQExplore, SecretScriptTask, WantedQuestsAssets):
 
         logger.hr('Start wanted quests')
         deadline = monotonic() + 12
+        detail_attempts = 0
         current_detail = False
         while monotonic() < deadline:
             self.screenshot()
@@ -510,10 +511,14 @@ class ScriptTask(WQExplore, SecretScriptTask, WantedQuestsAssets):
             if self.appear(self.I_DETAIL_TRACED_CURRENT):
                 current_detail = True
                 break
+            if detail_attempts >= 3:
+                logger.warning('悬赏详情无法确认，跳过当前行，继续其他悬赏')
+                return False
             if self.click(ocr, interval=1):
-                continue
+                detail_attempts += 1
         else:
-            raise GameStuckError('无法识别悬赏任务详情，停止重复点击')
+            logger.warning('悬赏详情确认超时，跳过当前行，继续其他悬赏')
+            return False
         if current_detail:
             OCR_WQ_TYPE = [RuleOcr(roi=(636,y,73,35), area=(636,y,73,35), mode='Single', method='Default', keyword='', name=f'wq_new_type_{i}') for i,y in enumerate(CURRENT_DETAIL_ROWS, 1)]
             OCR_WQ_INFO = [RuleOcr(roi=(716,y,315,38), area=(716,y,315,38), mode='Single', method='Default', keyword='', name=f'wq_new_info_{i}') for i,y in enumerate(CURRENT_DETAIL_ROWS, 1)]
@@ -1083,10 +1088,6 @@ class ScriptTask(WQExplore, SecretScriptTask, WantedQuestsAssets):
             if reg_XX.match(res.ocr_text):
                 clue_pending = False
                 continue
-            # 什么都没匹配上，判断上一个识别结果如果为悬赏封印，那么认为该识别结果错误，尝试执行一次
-            last_index = (index - 1) if index > 0 else 0
-            if not clue_pending and reg_fengyin.match(res_list[last_index].ocr_text):
-                return 0, 1, 3, calc_xywh(res_list[last_index].box)
 
         if completed_only:
             return -2, -2, -2, [0, 0, 0, 0]

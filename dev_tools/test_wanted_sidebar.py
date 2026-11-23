@@ -8,6 +8,49 @@ from tasks.WantedQuests.script_task import ScriptTask
 
 
 class WantedSidebarTests(unittest.TestCase):
+    def make_sidebar(self, texts):
+        rows = [SimpleNamespace(ocr_text=text, box=np.array([
+            [20, 30 + index * 40], [60, 30 + index * 40],
+            [60, 50 + index * 40], [20, 50 + index * 40]]))
+                for index, text in enumerate(texts)]
+        return SimpleNamespace(O_WQ_TEXT_ALL=SimpleNamespace(
+            roi=(12, 119, 88, 393), detect_and_ocr=Mock(return_value=rows)))
+
+    def test_recorded_clue_sidebar_does_not_select_title(self):
+        task = self.make_sidebar(['？', '0/14', '悬赏封印', '结界突破'])
+        self.assertEqual(ScriptTask.find_wq(task, None)[1], -2)
+        self.assertTrue(task._wanted_clue_skipped)
+
+    def test_clue_sidebar_keeps_normal_bounty_available(self):
+        task = self.make_sidebar(['？', '0/14', '悬赏封印', '结界突破', '兵俑', '0/12'])
+        self.assertEqual(ScriptTask.find_wq(task, None)[:3], (0, 1, 12))
+
+    def test_unknown_sidebar_title_is_not_a_three_kill_quest(self):
+        task = self.make_sidebar(['悬赏封印', '结界突破'])
+        self.assertEqual(ScriptTask.find_wq(task, None)[1], -1)
+
+    def test_clue_only_allows_normal_exit_but_not_sender_completion(self):
+        for strict in (False, True):
+            task = self.make_sidebar(['？', '0/14', '悬赏封印', '结界突破'])
+            task.device = SimpleNamespace(image=None)
+            task.screenshot = Mock()
+            task.O_WQ_NUMBER = SimpleNamespace(ocr=Mock(return_value=0))
+            task.is_wq_remained = Mock(return_value=True)
+            task.appear = Mock(return_value=False)
+            task.I_WQ_BOX = 'reward'
+            task.I_TREASURE_BOX_CLICK = 'treasure'
+            task.current_count = 0
+            task.find_wq = lambda image, strict_progress: ScriptTask.find_wq(
+                task, image, strict_progress)
+            task.execute_mission = Mock()
+            with self.subTest(strict=strict):
+                if strict:
+                    with self.assertRaises(GameStuckError):
+                        ScriptTask.complete_traced_quests(task, strict=True)
+                else:
+                    self.assertTrue(ScriptTask.complete_traced_quests(task))
+                task.execute_mission.assert_not_called()
+
     def make_task(self, texts):
         task = SimpleNamespace(
             device=SimpleNamespace(image=None, save_screenshot=Mock()),
