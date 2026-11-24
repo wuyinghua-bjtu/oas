@@ -48,6 +48,7 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
     def run_daily_two_bosses(self):
         """One maximum-popularity bounty and one specifically identified favorite."""
         stage = '准备地域鬼王'
+        succeeded = False
         marker = Path('config') / f'.area_boss_{self.config.config_name}_daily_progress'
         try:
             progress = marker.read_text(encoding='utf-8').strip() if marker.exists() else ''
@@ -73,6 +74,7 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
                 marker.unlink(missing_ok=True)
                 logger.info('Daily area boss: both requested battles succeeded')
                 self.go_back()
+                succeeded = True
                 return
             # A manually triggered run can start while the game is still at
             # login. Recover the session before attempting page navigation.
@@ -96,9 +98,8 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
             stage = '查找人数最多的悬赏鬼王'
             self.open_maximum_bounty()
             stage = '挑战人数最多的悬赏鬼王'
-            marker.write_text(f'{datetime.now().date()}:first_battle', encoding='utf-8')
             try:
-                self.fight_open_detail_preserving_debuffs()
+                self.fight_open_detail_preserving_debuffs(pending_marker=marker)
             except AreaBossDefeated:
                 # A confirmed defeat is safe to retry; an interrupted or
                 # unrecognized fight must keep its pending marker.
@@ -113,14 +114,18 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
             marker.unlink(missing_ok=True)
             logger.info('Daily area boss: both requested battles succeeded')
             self.go_back()
+            succeeded = True
         except Exception as error:
             logger.exception(f'地域鬼王失败：{stage}: {error}')
             self.notify_daily_failure(stage, error)
         finally:
             now = datetime.now()
-            target = now.replace(hour=15, minute=0, second=0, microsecond=0)
-            if target <= now:
-                target += timedelta(days=1)
+            if succeeded:
+                target = now.replace(hour=15, minute=0, second=0, microsecond=0)
+                if target <= now:
+                    target += timedelta(days=1)
+            else:
+                target = now + timedelta(minutes=30)
             self.set_next_run(task='AreaBoss', finish=True, server=False, target=target)
         raise TaskEnd('AreaBoss')
 
@@ -270,10 +275,20 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
         return tuple(result)
 
     def ensure_ten_stars_preserving_debuffs(self):
-        self.screenshot()
-        if not self.get_difficulty():
-            if not self.appear(self.I_AB_DIFFICULTY_NORMAL):
-                raise GameStuckError('无法确认地域鬼王难度')
+        difficulty = None
+        for attempt in range(12):
+            self.screenshot()
+            if self.appear(self.I_AB_DIFFICULTY_JI):
+                difficulty = True
+                break
+            if self.appear(self.I_AB_DIFFICULTY_NORMAL):
+                difficulty = False
+                break
+            time.sleep(0.5)
+        if difficulty is None:
+            self.device.save_screenshot(genre='area_boss_difficulty_unknown', interval=0)
+            raise GameStuckError('无法确认地域鬼王难度')
+        if not difficulty:
             self.switch_difficulty(True)
         self.screenshot()
         if not self.appear(self.I_AB_DIFFICULTY_JI):
@@ -296,8 +311,10 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
                 raise GameStuckError('切换十星后未能恢复原有减益')
         logger.info(f'已确认极十星，保留 {sum(before)} 项减益')
 
-    def fight_open_detail_preserving_debuffs(self):
+    def fight_open_detail_preserving_debuffs(self, pending_marker=None):
         self.ensure_ten_stars_preserving_debuffs()
+        if pending_marker is not None:
+            pending_marker.write_text(f'{datetime.now().date()}:first_battle', encoding='utf-8')
         if not self.start_fight():
             raise AreaBossDefeated('地域鬼王挑战失败')
         if not self.wait_until_appear(self.I_AB_CLOSE_RED, wait_time=25):
@@ -547,13 +564,15 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
         """
         _from = self.I_AB_DIFFICULTY_NORMAL if ultra else self.I_AB_DIFFICULTY_JI
         _to = self.I_AB_DIFFICULTY_JI if ultra else self.I_AB_DIFFICULTY_NORMAL
-        while 1:
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
             self.screenshot()
             if self.appear(_to):
-                break
+                return
             if self.appear(_from):
                 self.click(_from, interval=3)
-                continue
+            time.sleep(0.3)
+        raise GameStuckError('地域鬼王难度切换超时')
 
     def switch_to_floor_1(self):
         """
@@ -738,6 +757,9 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
     def open_filter(self):
         """打开筛选界面"""
         logger.info("openFilter")
+        self.screenshot()
+        if self.appear(self.I_AB_CLOSE_RED):
+            self.ui_click_until_disappear(self.I_AB_CLOSE_RED, interval=1)
         self.ui_click(self.I_FILTER, self.I_AB_FILTER_OPENED, interval=3)
 
     def switch_to_collect(self):
