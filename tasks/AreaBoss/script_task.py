@@ -206,6 +206,16 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
                     return value
         raise GameStuckError('鬼王挑战人数识别不稳定')
 
+    def supports_ultra_difficulty(self):
+        for attempt in range(12):
+            self.screenshot()
+            if (self.appear(self.I_AB_DIFFICULTY_JI)
+                    or self.appear(self.I_AB_DIFFICULTY_NORMAL)):
+                return True
+            time.sleep(0.5)
+        logger.warning('当前悬赏未确认极难度入口，跳过，不发起普通挑战')
+        return False
+
     def open_maximum_bounty(self):
         # Positions at opposite scroll endpoints overlap. Identify entries by
         # the detail name, never by an assumed list index after scrolling.
@@ -224,12 +234,16 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
                     logger.warning('悬赏位置 %s 无法打开，无法读取该位置的人数', position.name)
                     continue
                 name = self._read_detail_name()
+                if not self.supports_ultra_difficulty():
+                    logger.warning('跳过不支持极难度的悬赏：%s', name)
+                    self.ui_click_until_disappear(self.I_AB_CLOSE_RED, interval=1)
+                    continue
                 count = self._read_detail_challenge_count()
                 candidates[name] = max(candidates.get(name, 0), count)
                 logger.info('已读取悬赏鬼王 %s，挑战人数 %s', name, count)
                 self.ui_click_until_disappear(self.I_AB_CLOSE_RED, interval=1)
         if not candidates:
-            raise GameStuckError('没有可打开的悬赏鬼王')
+            raise GameStuckError('没有确认支持极难度的悬赏鬼王，未发起普通挑战')
         expected, count = max(candidates.items(), key=lambda item: item[1])
         for bottom, positions in groups:
             self._position_reward_list(bottom=bottom)
@@ -238,7 +252,7 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
                 if not self.open_boss_detail(position, 3):
                     continue
                 name = self._read_detail_name()
-                if name == expected:
+                if name == expected and self.supports_ultra_difficulty():
                     logger.info('已确认已读取悬赏中人数最多的目标：%s，%s 人', expected, count)
                     return
                 logger.warning('重新定位悬赏时遇到 %s，继续查找 %s', name, expected)
