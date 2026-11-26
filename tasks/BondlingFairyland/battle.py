@@ -14,11 +14,34 @@ from tasks.BondlingFairyland.general_invite import bondling_continue_dialog
 from tasks.Component.GeneralInvite.assets import GeneralInviteAssets
 
 from module.logger import logger
+from module.base.timer import Timer
+from module.exception import GameStuckError
 
 
 
 
 class BondlingBattle(GeneralBattle, BondlingFairylandAssets):
+
+    def recover_preparation(self):
+        if self.is_in_real_battle(False) or self.battle_result_visible():
+            self._bondling_prepare_timer = None
+            return False
+        if self.handle_soul_mismatch_dialog():
+            return True
+        if not self.is_in_prepare(False):
+            timer = getattr(self, '_bondling_prepare_timer', None)
+            if timer is not None and timer.reached():
+                raise GameStuckError('契灵准备后未确认进入战斗')
+            return False
+        timer = getattr(self, '_bondling_prepare_timer', None)
+        if timer is None:
+            timer = Timer(45).start()
+            self._bondling_prepare_timer = timer
+        if timer.reached():
+            raise GameStuckError('契灵准备按钮恢复超时')
+        if self.appear_then_click(self.I_PREPARE_HIGHLIGHT, interval=1.5):
+            logger.info('契灵准备页已点击准备，等待进入战斗')
+        return True
 
     def run_battle(self, battle_config: BattleConfig, limit_count: int = None) -> bool:
         """
@@ -75,6 +98,8 @@ class BondlingBattle(GeneralBattle, BondlingFairylandAssets):
             if cap_cnt >= max_cap:
                 cap_again = False
             self.screenshot()
+            if self.recover_preparation():
+                continue
             # 如果捕获成功
             if self.appear_then_click(self.I_CAP_SUCCESS, action=self.C_CAP_SUCCESS,  interval=1):
                 win = True
