@@ -12,11 +12,12 @@ from tasks.Mentorship.apprentice_souls import _return_to_souls_one
 class SoulsReturnTests(unittest.TestCase):
     def test_current_courtyard_menu_recovers_when_legacy_page_match_fails(self):
         device = SimpleNamespace(screenshot=Mock(), image=None)
-        task = SimpleNamespace(config=Mock(), I_OROCHI_FIRE=Mock(),
+        task = SimpleNamespace(config=Mock(), I_OROCHI_FIRE=Mock(), I_FORM_TEAM=Mock(),
                                ui_page_appear=Mock(return_value=False),
                                ui_goto_page=Mock(return_value=True), orochi_enter=Mock(return_value=True),
                                check_layer=Mock(return_value=True))
         navigation = Mock()
+        task.I_FORM_TEAM.match.return_value = False
         navigation._main_menu_visible.return_value = True
         with patch('tasks.Mentorship.apprentice_souls.detect', return_value=None), \
                 patch('tasks.Mentorship.apprentice_souls.GotoMain', return_value=navigation):
@@ -25,20 +26,30 @@ class SoulsReturnTests(unittest.TestCase):
 
     def test_courtyard_return_reopens_floor_without_starting_battle(self):
         device = SimpleNamespace(screenshot=Mock(), image=None)
-        task = SimpleNamespace(I_OROCHI_FIRE=Mock(), ui_page_appear=Mock(return_value=True),
+        task = SimpleNamespace(I_OROCHI_FIRE=Mock(), I_FORM_TEAM=Mock(), ui_page_appear=Mock(return_value=True),
                                ui_goto_page=Mock(return_value=True), orochi_enter=Mock(return_value=True),
                                check_layer=Mock(return_value=True))
+        task.I_FORM_TEAM.match.return_value = False
         with patch('tasks.Mentorship.apprentice_souls.detect', return_value=None):
             self.assertTrue(_return_to_souls_one(task, device))
         task.check_layer.assert_called_once_with('壹层')
 
     def test_failed_navigation_keeps_result_pending(self):
         device = SimpleNamespace(screenshot=Mock(), image=None)
-        task = SimpleNamespace(I_OROCHI_FIRE=Mock(), ui_page_appear=Mock(return_value=True),
+        task = SimpleNamespace(I_OROCHI_FIRE=Mock(), I_FORM_TEAM=Mock(), ui_page_appear=Mock(return_value=True),
                                ui_goto_page=Mock(return_value=False), orochi_enter=Mock(), check_layer=Mock())
+        task.I_FORM_TEAM.match.return_value = False
         with patch('tasks.Mentorship.apprentice_souls.detect', return_value=None):
             self.assertFalse(_return_to_souls_one(task, device))
         task.orochi_enter.assert_not_called()
+
+    def test_floor_page_reselects_one_without_starting_battle(self):
+        device = SimpleNamespace(screenshot=Mock(), image=None)
+        task = SimpleNamespace(I_OROCHI_FIRE=Mock(), I_FORM_TEAM=Mock(),
+                               check_layer=Mock(return_value=True))
+        with patch('tasks.Mentorship.apprentice_souls.detect', return_value=None):
+            self.assertTrue(_return_to_souls_one(task, device))
+        task.check_layer.assert_called_once_with('壹层')
 
     def test_selected_layer_matches_when_color_changes(self):
         generator = np.random.default_rng(42)

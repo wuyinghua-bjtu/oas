@@ -163,6 +163,8 @@ def _return_to_souls_one(task, device):
         device.screenshot()
         if detect(device.image, 'orochi_selected_one') and task.I_OROCHI_FIRE.match(device.image):
             return True
+        if (task.I_FORM_TEAM.match(device.image) and task.I_OROCHI_FIRE.match(device.image)):
+            return bool(task.check_layer('壹层'))
         if (task.ui_page_appear(page_main)
                 or GotoMain(task.config, device)._main_menu_visible()):
             logger.info('徒弟御魂结算返回庭院，重新进入壹层核验，不重复发起战斗')
