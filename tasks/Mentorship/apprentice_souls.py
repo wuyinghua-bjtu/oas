@@ -16,6 +16,7 @@ from module.logger import logger
 from tasks.GameUi.page import page_main, page_soul_zones
 from tasks.Orochi.script_task import ScriptTask as BaseOrochiTask
 from tasks.Component.GeneralBattle.config_general_battle import GeneralBattleConfig
+from tasks.GotoMain.script_task import ScriptTask as GotoMain
 from .vision import detect
 
 
@@ -162,7 +163,8 @@ def _return_to_souls_one(task, device):
         device.screenshot()
         if detect(device.image, 'orochi_selected_one') and task.I_OROCHI_FIRE.match(device.image):
             return True
-        if task.ui_page_appear(page_main):
+        if (task.ui_page_appear(page_main)
+                or GotoMain(task.config, device)._main_menu_visible()):
             logger.info('徒弟御魂结算返回庭院，重新进入壹层核验，不重复发起战斗')
             return bool(task.ui_goto_page(page_soul_zones, timeout=35)
                         and task.orochi_enter() and task.check_layer('壹层'))
