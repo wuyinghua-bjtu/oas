@@ -14,9 +14,42 @@ from module.atom.ocr import RuleOcr
 from module.exception import GameNotRunningError, GameStuckError
 from module.logger import logger
 from tasks.GameUi.page import page_main, page_soul_zones
-from tasks.Orochi.script_task import ScriptTask as OrochiTask
+from tasks.Orochi.script_task import ScriptTask as BaseOrochiTask
 from tasks.Component.GeneralBattle.config_general_battle import GeneralBattleConfig
 from .vision import detect
+
+
+class OrochiTask(BaseOrochiTask):
+    def check_layer(self, layer):
+        if layer != '壹层':
+            raise ValueError('师徒御魂只允许壹层')
+        box = (126, 107, 79, 593)
+        reader = RuleOcr(roi=box, area=box, mode='Full', method='Default',
+                         keyword='', name='mentorship_souls_floor')
+        for attempt in range(7):
+            self.screenshot()
+            if detect(self.device.image, 'orochi_selected_one') and self.I_OROCHI_FIRE.match(self.device.image):
+                return True
+            rows = reader.detect_and_ocr(self.device.image)
+            matches = [row for row in rows if ''.join(row.ocr_text.split()) == '壹层']
+            if len(matches) == 1:
+                row = matches[0]
+                position = (box[0] + int(np.mean(row.box[:, 0])),
+                            box[1] + int(np.mean(row.box[:, 1])))
+                self.device.click(*position, control_name='mentorship_select_souls_one')
+                time.sleep(.5)
+                self.screenshot()
+                return bool(detect(self.device.image, 'orochi_selected_one')
+                            and self.I_OROCHI_FIRE.match(self.device.image))
+            visible = {''.join(row.ocr_text.split()) for row in rows}
+            if not visible.intersection({'贰层', '叁层', '肆层', '伍层', '陆层',
+                                         '柒层', '捌层', '玖层', '拾层'}):
+                return False
+            if attempt < 6:
+                self.device.swipe(p1=(165, 240), p2=(165, 570),
+                                  control_name='mentorship_souls_scroll_to_first')
+                time.sleep(.8)
+        return False
 
 
 class NoAssistShikigami(Exception):
