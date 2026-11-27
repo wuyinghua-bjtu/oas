@@ -123,6 +123,20 @@ def _save(path, record):
     os.replace(temp, path)
 
 
+def _return_to_souls_one(task, device):
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        device.screenshot()
+        if detect(device.image, 'orochi_selected_one') and task.I_OROCHI_FIRE.match(device.image):
+            return True
+        if task.ui_page_appear(page_main):
+            logger.info('徒弟御魂结算返回庭院，重新进入壹层核验，不重复发起战斗')
+            return bool(task.ui_goto_page(page_soul_zones, timeout=35)
+                        and task.orochi_enter() and task.check_layer('壹层'))
+        time.sleep(.2)
+    return False
+
+
 def run_apprentice_souls(config, device, rounds=15, day=None, character=local_text('LOCAL_SUPPORT_004'), server='砂狐乐园'):
     if config.config_name != 'oas_leveling' or rounds != 15:
         raise ValueError('徒弟御魂配置不匹配')
@@ -252,13 +266,7 @@ def run_apprentice_souls(config, device, rounds=15, day=None, character=local_te
             raise RuntimeError('御魂战斗失败，进度标记为待核对')
         record['settlement_won'] = True
         _save(path, record)
-        deadline = time.monotonic() + 30
-        while time.monotonic() < deadline:
-            device.screenshot()
-            if detect(device.image, 'orochi_selected_one') and task.I_OROCHI_FIRE.match(device.image):
-                break
-            time.sleep(.2)
-        else:
+        if not _return_to_souls_one(task, device):
             raise RuntimeError('御魂胜利后未确认返回壹层，进度标记为待核对')
         wins += 1
         record.update(confirmed_wins=wins, pending=False, settlement_won=False)
