@@ -26,6 +26,7 @@ from tasks.GameUi.page import page_login
 from tasks.Mentorship.battle_pair import clear_verified_statistics
 from tasks.Mentorship.ownership import acquire_apprentice, resume_apprentice
 from tasks.Restart.login import LoginHandler
+from tasks.GotoMain.script_task import ScriptTask as GotoMain
 
 
 class ScriptTask(BaseTask):
@@ -200,7 +201,39 @@ class ScriptTask(BaseTask):
                 if player.ui_page_appear(page_login):
                     logger.warning(f'{name}: 游戏停在登录页，交给切号处理')
                     return None
-                return player.nickname()
+                navigation = GotoMain(player.config, device)
+                try:
+                    navigation.run()
+                except TaskEnd:
+                    pass
+                device.screenshot()
+                if not navigation._main_menu_visible():
+                    logger.warning(f'{name}: 未确认庭院，不读取角色名')
+                    return None
+                reader = RuleOcr(roi=(110, 20, 225, 45), area=(110, 20, 225, 45),
+                                 mode='Full', method='Default', keyword='',
+                                 name='mentorship_courtyard_nickname')
+                previous = None
+                deadline = time.monotonic() + min(wait, 30)
+                while time.monotonic() < deadline:
+                    player.screenshot()
+                    if not navigation._main_menu_visible():
+                        previous = None
+                        time.sleep(.4)
+                        continue
+                    rows = [''.join(str(row.ocr_text).split())
+                            for row in reader.detect_and_ocr(device.image)]
+                    names = [text for text in rows if 2 <= len(text) <= 12
+                             and not text.isdigit()
+                             and text not in {'活动总览', '活动', '探索', '组队', '阴阳寮',
+                                              '商店', '好友', '式神录', '阴阳术', '设置'}]
+                    current = names[0] if len(names) == 1 else None
+                    if current is not None and current == previous:
+                        return current
+                    previous = current
+                    time.sleep(.4)
+                logger.warning(f'{name}: 庭院昵称未稳定核验')
+                return None
             except GameNotRunningError as error:
                 logger.warning(f'{name}: 读取角色名失败（游戏未运行）：{error}')
                 recover_game = True
