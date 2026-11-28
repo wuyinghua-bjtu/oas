@@ -231,6 +231,8 @@ class ScriptTask(WQExplore, SecretScriptTask, WantedQuestsAssets):
         last_page_turn = 0.0
         last_reward_click = 0.0
         reward_clicks = 0
+        sealed_previous_frame = None
+        sealed_unchanged = 0
         while 1:
             self.screenshot()
             if self.ui_reward_appear_click():
@@ -252,6 +254,24 @@ class ScriptTask(WQExplore, SecretScriptTask, WantedQuestsAssets):
                 sleep(.3)
                 continue
             reward_clicks = 0
+            if board_state.four_sealed_cards_visible(self.device.image):
+                frame = self.device.image[240:435, 100:1170].copy()
+                if sealed_previous_frame is not None:
+                    difference = cv2.absdiff(frame, sealed_previous_frame).mean()
+                    sealed_unchanged = sealed_unchanged + 1 if difference < 2 else 0
+                    if sealed_unchanged >= 2:
+                        self._wanted_board_complete = True
+                        logger.info('All visible bounty cards sealed; end of board verified by two unchanged swipes')
+                        break
+                if sealed_pages_turned >= 5:
+                    return False
+                self.device.swipe((1080, 370), (380, 370), duration=.8,
+                                  control_name='wanted_board_next_page')
+                sealed_previous_frame = frame
+                sealed_pages_turned += 1
+                done_timer.reset()
+                sleep(1)
+                continue
             if self.appear(self.I_TRACE_DISABLE) or self.appear(self.I_TRACE_DISABLE_CURRENT):
                 if board_state.board_page_has_next(self.device.image):
                     if sealed_pages_turned >= 5:

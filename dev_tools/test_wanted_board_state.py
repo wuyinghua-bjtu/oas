@@ -46,6 +46,7 @@ class WantedBoardStateTests(unittest.TestCase):
             setattr(task, name, name)
         task.appear = Mock(side_effect=lambda asset: asset == 'I_TRACE_DISABLE' and device.swipe.called)
         with patch('tasks.WantedQuests.script_task.sleep'), \
+             patch('tasks.WantedQuests.script_task.board_state.four_sealed_cards_visible', return_value=False), \
              patch('tasks.WantedQuests.script_task.board_state.board_page_has_next', return_value=False):
             self.assertTrue(ScriptTask.pre_work(task))
         device.swipe.assert_called_once_with((1080, 370), (380, 370), duration=.8,

@@ -91,3 +91,22 @@ def board_page_has_next(rgb_image):
         _score(image, (545, 20, 190, 70), 'wq_board_header_sealed.png') >= .9
         and _score(image, (1160, 330, 100, 80), 'wq_page_next_sealed.png') >= .88
     )
+
+
+def four_sealed_cards_visible(rgb_image):
+    if not isinstance(rgb_image, np.ndarray) or rgb_image.shape[:2] != (720, 1280):
+        return False
+    image = cv2.cvtColor(rgb_image, cv2.COLOR_RGB2BGR)
+    if _score(image, (545, 20, 190, 70), 'wq_board_header_sealed.png') < .9:
+        return False
+    template = _template('wq_sealed_footer.png')
+    scores = cv2.matchTemplate(image[320:435, 100:1170], template, cv2.TM_CCOEFF_NORMED)
+    positions = []
+    for _ in range(4):
+        _, score, _, point = cv2.minMaxLoc(scores)
+        if score < .88:
+            return False
+        positions.append(point[0])
+        scores[:, max(0, point[0] - 100):min(scores.shape[1], point[0] + 100)] = 0
+    positions.sort()
+    return all(230 <= right - left <= 310 for left, right in zip(positions, positions[1:]))
