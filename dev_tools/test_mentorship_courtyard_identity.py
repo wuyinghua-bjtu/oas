@@ -20,6 +20,7 @@ class CourtyardIdentityTests(unittest.TestCase):
         reader.detect_and_ocr.side_effect = [[], *[
             [SimpleNamespace(ocr_text=name)] for name in names]]
         with patch('tasks.Mentorship.script_task.GotoMain', return_value=navigation), \
+                patch('tasks.Mentorship.script_task.dismiss_souls_reward', return_value=False), \
                 patch('tasks.Mentorship.script_task.RuleOcr', return_value=reader), \
                 patch('tasks.Mentorship.script_task.time.sleep'), \
                 patch('tasks.Mentorship.script_task.time.monotonic', side_effect=[0, 1, 2, 31]):

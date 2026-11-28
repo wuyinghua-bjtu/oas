@@ -10,6 +10,11 @@ from tasks.Mentorship.apprentice_souls import _return_to_souls_one
 
 
 class SoulsReturnTests(unittest.TestCase):
+    def setUp(self):
+        reward = patch('tasks.Mentorship.apprentice_souls.dismiss_souls_reward', return_value=False)
+        reward.start()
+        self.addCleanup(reward.stop)
+
     def test_current_courtyard_menu_recovers_when_legacy_page_match_fails(self):
         device = SimpleNamespace(screenshot=Mock(), image=None)
         task = SimpleNamespace(config=Mock(), I_OROCHI_FIRE=Mock(), I_FORM_TEAM=Mock(),

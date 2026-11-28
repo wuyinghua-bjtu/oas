@@ -18,6 +18,7 @@ from tasks.Orochi.script_task import ScriptTask as BaseOrochiTask
 from tasks.Component.GeneralBattle.config_general_battle import GeneralBattleConfig
 from tasks.GotoMain.script_task import ScriptTask as GotoMain
 from .vision import detect
+from .settlement import dismiss_souls_reward
 
 
 class OrochiTask(BaseOrochiTask):
@@ -159,8 +160,13 @@ def _save(path, record):
 
 def _return_to_souls_one(task, device):
     deadline = time.monotonic() + 30
+    reward_attempts = 0
     while time.monotonic() < deadline:
         device.screenshot()
+        if reward_attempts < 4 and dismiss_souls_reward(device):
+            reward_attempts += 1
+            time.sleep(.8)
+            continue
         if detect(device.image, 'orochi_selected_one') and task.I_OROCHI_FIRE.match(device.image):
             return True
         if (task.I_FORM_TEAM.match(device.image) and task.I_OROCHI_FIRE.match(device.image)):

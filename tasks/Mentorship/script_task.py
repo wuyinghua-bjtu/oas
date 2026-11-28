@@ -10,7 +10,7 @@ import psutil
 from module.config.config import Config
 from module.device.app_control import AppControl
 from module.exception import (ScriptEnd, TaskEnd, GameSessionExpiredError,
-                             GameNotRunningError, GameStuckError)
+                             GameNotRunningError, GameStuckError, GamePageUnknownError)
 from module.logger import logger
 from module.atom.ocr import RuleOcr
 from tasks.base_task import BaseTask
@@ -27,6 +27,7 @@ from tasks.Mentorship.battle_pair import clear_verified_statistics
 from tasks.Mentorship.ownership import acquire_apprentice, resume_apprentice
 from tasks.Restart.login import LoginHandler
 from tasks.GotoMain.script_task import ScriptTask as GotoMain
+from tasks.Mentorship.settlement import dismiss_souls_reward
 
 
 class ScriptTask(BaseTask):
@@ -145,7 +146,8 @@ class ScriptTask(BaseTask):
             try:
                 if FindJade.switch_support_account(player, account):
                     return True
-            except (GameNotRunningError, GameStuckError, GameSessionExpiredError) as error:
+            except (GameNotRunningError, GameStuckError, GameSessionExpiredError,
+                    GamePageUnknownError) as error:
                 logger.warning(f'徒弟切号失败（{error}），第 {attempt + 1}/3 次')
             if attempt < 2:
                 device.stuck_record_clear()
@@ -190,6 +192,11 @@ class ScriptTask(BaseTask):
                 time.sleep(3)
             try:
                 device.screenshot()
+                for reward_attempt in range(4):
+                    if not dismiss_souls_reward(device):
+                        break
+                    time.sleep(.8)
+                    device.screenshot()
                 box = (400, 190, 480, 525)
                 reader = RuleOcr(roi=box, area=box, mode='Full', method='Default',
                                  keyword='', name='mentorship_new_feature')
