@@ -18,10 +18,16 @@ from tasks.Orochi.script_task import ScriptTask as BaseOrochiTask
 from tasks.Component.GeneralBattle.config_general_battle import GeneralBattleConfig
 from tasks.GotoMain.script_task import ScriptTask as GotoMain
 from .vision import detect
-from .settlement import dismiss_souls_reward
+from .settlement import dismiss_souls_reward, dismiss_assistant_privacy
 
 
 class OrochiTask(BaseOrochiTask):
+    def screenshot(self):
+        super().screenshot()
+        if dismiss_assistant_privacy(self.device):
+            time.sleep(.8)
+            super().screenshot()
+
     def check_layer(self, layer):
         if layer != '壹层':
             raise ValueError('师徒御魂只允许壹层')

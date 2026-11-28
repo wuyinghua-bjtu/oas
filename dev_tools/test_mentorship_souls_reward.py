@@ -3,11 +3,22 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from module.exception import GamePageUnknownError
-from tasks.Mentorship.settlement import dismiss_souls_reward
+from tasks.Mentorship.settlement import dismiss_souls_reward, dismiss_assistant_privacy
 from tasks.Mentorship.script_task import ScriptTask
 
 
 class SoulsRewardTests(unittest.TestCase):
+    def test_privacy_prompt_declines_instead_of_accepting(self):
+        device = Mock()
+        reader = Mock()
+        reader.detect_and_ocr.return_value = [
+            SimpleNamespace(ocr_text='个人信息收集提示'), SimpleNamespace(ocr_text='网易精灵'),
+            SimpleNamespace(ocr_text='暂不使用', box=[[100, 200], [200, 200], [200, 240], [100, 240]]),
+            SimpleNamespace(ocr_text='我已知晓')]
+        with patch('tasks.Mentorship.settlement.RuleOcr', return_value=reader):
+            self.assertTrue(dismiss_assistant_privacy(device))
+        device.click.assert_called_once_with(460, 430, control_name='mentorship_decline_assistant')
+
     def check(self, reward, gold, words):
         device = Mock()
         reader = Mock()
