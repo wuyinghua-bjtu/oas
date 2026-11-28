@@ -17,7 +17,7 @@ class SoulsRewardTests(unittest.TestCase):
             SimpleNamespace(ocr_text='我已知晓')]
         with patch('tasks.Mentorship.settlement.RuleOcr', return_value=reader):
             self.assertTrue(dismiss_assistant_privacy(device))
-        device.click.assert_called_once_with(460, 430, control_name='mentorship_decline_assistant')
+        device.click.assert_called_once_with(460, 370, control_name='mentorship_decline_assistant')
 
     def check(self, reward, gold, words):
         device = Mock()

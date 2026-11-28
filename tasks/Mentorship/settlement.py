@@ -3,7 +3,7 @@ from tasks.Component.GeneralBattle.assets import GeneralBattleAssets
 
 
 def dismiss_assistant_privacy(device):
-    box = (310, 210, 660, 340)
+    box = (310, 150, 660, 400)
     reader = RuleOcr(roi=box, area=box, mode='Full', method='Default',
                      keyword='', name='mentorship_assistant_privacy')
     rows = reader.detect_and_ocr(device.image)
