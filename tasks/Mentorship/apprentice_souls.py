@@ -128,6 +128,17 @@ def _open_assist_cards(task, device):
     if len(matches) != 1:
         return False
     row = matches[0]
+    if ''.join(row.ocr_text.split()) == '出战式神配置':
+        device.click(640, 430, control_name='mentorship_open_lineup_center')
+        time.sleep(.8)
+        device.screenshot()
+        if not task.I_PREPARE_HIGHLIGHT.match(device.image):
+            return False
+        state, _ = _assist_card(device.image)
+        if state is not None:
+            return True
+        device.click(590, 350, control_name='mentorship_open_deployed_unit')
+        return True
     point = (box[0] + int(np.mean(row.box[:, 0])),
              box[1] + int(np.mean(row.box[:, 1])))
     device.click(*point, control_name='mentorship_open_assist_cards')

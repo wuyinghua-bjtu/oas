@@ -31,9 +31,13 @@ class AssistAdjustTests(unittest.TestCase):
         task, device, reader = Mock(), Mock(), Mock()
         reader.detect_and_ocr.return_value = [SimpleNamespace(
             ocr_text='出战式神配置', box=np.array([[500, 130], [700, 130], [700, 170], [500, 170]]))]
-        with patch('tasks.Mentorship.apprentice_souls.RuleOcr', return_value=reader):
+        with patch('tasks.Mentorship.apprentice_souls.RuleOcr', return_value=reader), \
+                patch('tasks.Mentorship.apprentice_souls._assist_card', return_value=(None, None)), \
+                patch('tasks.Mentorship.apprentice_souls.time.sleep'):
             self.assertTrue(_open_assist_cards(task, device))
-        device.click.assert_called_once_with(600, 230, control_name='mentorship_open_assist_cards')
+        self.assertEqual(device.click.call_count, 2)
+        self.assertEqual(device.click.call_args_list[0].args, (640, 430))
+        self.assertEqual(device.click.call_args_list[1].args, (590, 350))
 
     def test_unknown_or_ambiguous_control_does_not_click(self):
         for rows in ([], [SimpleNamespace(ocr_text='调整'), SimpleNamespace(ocr_text='调整')]):
