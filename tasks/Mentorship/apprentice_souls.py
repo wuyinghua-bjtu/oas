@@ -128,16 +128,22 @@ def _open_assist_cards(task, device):
     footer = ''.join(row.ocr_text for row in rows).replace(' ', '')
     if len(matches) > 1 or (not matches and '点击式神区域进行配置' not in footer):
         return False
-    device.click(640, 430, control_name='mentorship_open_lineup_center')
-    time.sleep(.8)
-    device.screenshot()
-    if not task.I_PREPARE_HIGHLIGHT.match(device.image):
-        return False
-    state, _ = _assist_card(device.image)
-    if state is not None:
-        return True
-    device.click(590, 350, control_name='mentorship_open_deployed_unit')
-    return True
+    for attempt in range(3):
+        device.click(640, 430, control_name='mentorship_open_lineup_center')
+        time.sleep(2)
+        device.screenshot()
+        if not task.I_PREPARE_HIGHLIGHT.match(device.image):
+            return False
+        state, _ = _assist_card(device.image)
+        if state is not None:
+            return True
+        device.click(590, 350, control_name='mentorship_open_deployed_unit')
+        time.sleep(2)
+        device.screenshot()
+        state, _ = _assist_card(device.image)
+        if state is not None:
+            return True
+    return False
 
 
 def _leave_preparation(task, device):

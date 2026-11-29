@@ -32,7 +32,8 @@ class AssistAdjustTests(unittest.TestCase):
         reader.detect_and_ocr.return_value = [SimpleNamespace(
             ocr_text='出战式神配置', box=np.array([[500, 130], [700, 130], [700, 170], [500, 170]]))]
         with patch('tasks.Mentorship.apprentice_souls.RuleOcr', return_value=reader), \
-                patch('tasks.Mentorship.apprentice_souls._assist_card', return_value=(None, None)), \
+                patch('tasks.Mentorship.apprentice_souls._assist_card',
+                      side_effect=[(None, None), ('available', (340, 640))]), \
                 patch('tasks.Mentorship.apprentice_souls.time.sleep'):
             self.assertTrue(_open_assist_cards(task, device))
         self.assertEqual(device.click.call_count, 2)
