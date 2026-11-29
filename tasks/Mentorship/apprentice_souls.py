@@ -120,11 +120,11 @@ def _assist_in_lineup(image):
 def _open_assist_cards(task, device):
     if not task.I_PREPARE_HIGHLIGHT.match(device.image):
         return False
-    box = (0, 460, 1120, 260)
+    box = (0, 80, 1120, 640)
     reader = RuleOcr(roi=box, area=box, mode='Full', method='Default',
                      keyword='', name='mentorship_assist_adjust')
     matches = [row for row in reader.detect_and_ocr(device.image)
-               if ''.join(row.ocr_text.split()) == '调整']
+               if ''.join(row.ocr_text.split()) in ('调整', '出战式神配置')]
     if len(matches) != 1:
         return False
     row = matches[0]

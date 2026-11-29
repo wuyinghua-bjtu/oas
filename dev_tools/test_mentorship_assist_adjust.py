@@ -22,10 +22,18 @@ class AssistAdjustTests(unittest.TestCase):
         task, device = Mock(), Mock()
         reader = Mock()
         reader.detect_and_ocr.return_value = [SimpleNamespace(
-            ocr_text='调整', box=np.array([[40, 140], [80, 140], [80, 160], [40, 160]]))]
+            ocr_text='调整', box=np.array([[40, 520], [80, 520], [80, 540], [40, 540]]))]
         with patch('tasks.Mentorship.apprentice_souls.RuleOcr', return_value=reader):
             self.assertTrue(_open_assist_cards(task, device))
         device.click.assert_called_once_with(60, 610, control_name='mentorship_open_assist_cards')
+
+    def test_current_formation_configuration_prompt_is_supported(self):
+        task, device, reader = Mock(), Mock(), Mock()
+        reader.detect_and_ocr.return_value = [SimpleNamespace(
+            ocr_text='出战式神配置', box=np.array([[500, 130], [700, 130], [700, 170], [500, 170]]))]
+        with patch('tasks.Mentorship.apprentice_souls.RuleOcr', return_value=reader):
+            self.assertTrue(_open_assist_cards(task, device))
+        device.click.assert_called_once_with(600, 230, control_name='mentorship_open_assist_cards')
 
     def test_unknown_or_ambiguous_control_does_not_click(self):
         for rows in ([], [SimpleNamespace(ocr_text='调整'), SimpleNamespace(ocr_text='调整')]):
