@@ -3,11 +3,21 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from module.exception import GamePageUnknownError
-from tasks.Mentorship.settlement import dismiss_souls_reward, dismiss_assistant_privacy
+from tasks.Mentorship.settlement import dismiss_souls_reward, dismiss_assistant_privacy, dismiss_phone_binding
 from tasks.Mentorship.script_task import ScriptTask
 
 
 class SoulsRewardTests(unittest.TestCase):
+    def test_binding_prompt_goes_back_without_binding(self):
+        device = Mock()
+        device.active_app_display_id.return_value = 7
+        reader = Mock()
+        reader.detect_and_ocr.return_value = [SimpleNamespace(ocr_text='关联手机 账号安全保证 绑定奖励 前往绑定')]
+        with patch('tasks.Mentorship.settlement.RuleOcr', return_value=reader):
+            self.assertTrue(dismiss_phone_binding(device))
+        device.click.assert_not_called()
+        device.adb_shell.assert_called_once_with(['input', '-d', '7', 'keyevent', '4'])
+
     def test_privacy_prompt_declines_instead_of_accepting(self):
         device = Mock()
         reader = Mock()

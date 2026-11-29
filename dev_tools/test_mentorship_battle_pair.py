@@ -12,6 +12,9 @@ class Device:
 class PairBattleTests(unittest.TestCase):
     def setUp(self):
         self.patches = []
+        binding_patch = patch('tasks.Mentorship.battle_pair.dismiss_phone_binding', return_value=False)
+        binding_patch.start()
+        self.patches.append(binding_patch)
         reader_patch = patch('tasks.Mentorship.battle_pair.RuleOcr')
         self.reader = reader_patch.start()
         self.reader.return_value.detect_and_ocr.return_value = []

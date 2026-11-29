@@ -10,6 +10,7 @@ from tasks.ExperienceYoukai.assets import ExperienceYoukaiAssets as Experience
 from tasks.GoldYoukai.assets import GoldYoukaiAssets as Gold
 from module.atom.ocr import RuleOcr
 from .vision import detect
+from .settlement import dismiss_phone_binding
 
 
 def clear_verified_statistics(device, apprentice_name, timeout=12):
@@ -72,6 +73,8 @@ class PairBattle:
             return True
         side.device.screenshot()
         frame = side.device.image
+        if dismiss_phone_binding(side.device):
+            return False
         if side.returned:
             return True
         if guardian and side.win_seen and detect(frame, 'guard_continue_prompt'):

@@ -2,6 +2,17 @@ from module.atom.ocr import RuleOcr
 from tasks.Component.GeneralBattle.assets import GeneralBattleAssets
 
 
+def dismiss_phone_binding(device):
+    box = (200, 110, 890, 510)
+    reader = RuleOcr(roi=box, area=box, mode='Full', method='Default',
+                     keyword='', name='mentorship_phone_binding')
+    text = ''.join(''.join(row.ocr_text.split()) for row in reader.detect_and_ocr(device.image))
+    if not all(label in text for label in ('关联手机', '账号安全', '绑定奖励', '前往绑定')):
+        return False
+    device.adb_shell(['input', '-d', str(device.active_app_display_id()), 'keyevent', '4'])
+    return True
+
+
 def dismiss_assistant_privacy(device):
     box = (310, 150, 660, 400)
     reader = RuleOcr(roi=box, area=box, mode='Full', method='Default',

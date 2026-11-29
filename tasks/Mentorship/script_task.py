@@ -27,7 +27,7 @@ from tasks.Mentorship.battle_pair import clear_verified_statistics
 from tasks.Mentorship.ownership import acquire_apprentice, resume_apprentice
 from tasks.Restart.login import LoginHandler
 from tasks.GotoMain.script_task import ScriptTask as GotoMain
-from tasks.Mentorship.settlement import dismiss_souls_reward, dismiss_assistant_privacy
+from tasks.Mentorship.settlement import dismiss_souls_reward, dismiss_assistant_privacy, dismiss_phone_binding
 
 
 class ScriptTask(BaseTask):
@@ -193,7 +193,8 @@ class ScriptTask(BaseTask):
             try:
                 device.screenshot()
                 for reward_attempt in range(4):
-                    if not (dismiss_assistant_privacy(device) or dismiss_souls_reward(device)):
+                    if not (dismiss_phone_binding(device) or dismiss_assistant_privacy(device)
+                            or dismiss_souls_reward(device)):
                         break
                     time.sleep(.8)
                     device.screenshot()
