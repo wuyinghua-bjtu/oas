@@ -2,11 +2,32 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from module.exception import TaskEnd
+from module.exception import TaskEnd, GameNotRunningError
 from tasks.Mentorship.script_task import ScriptTask
 
 
 class CourtyardIdentityTests(unittest.TestCase):
+    def test_expired_session_can_relaunch_game_on_second_attempt(self):
+        device = Mock()
+        device.config.script.device.handle = 'test-device'
+        device.app_is_running.side_effect = [True, False, True]
+        device.screenshot.side_effect = [GameNotRunningError('session expired'), None, None]
+        player = Mock()
+        player.ui_page_appear.return_value = True
+        reader = Mock()
+        reader.detect_and_ocr.return_value = []
+        with patch('tasks.Mentorship.script_task.AppControl.app_start') as start, \
+                patch('tasks.Mentorship.script_task.dismiss_souls_reward', return_value=False), \
+                patch('tasks.Mentorship.script_task.dismiss_assistant_privacy', return_value=False), \
+                patch('tasks.Mentorship.script_task.dismiss_phone_binding', return_value=False), \
+                patch('tasks.Mentorship.script_task.dismiss_soul_fortune', return_value=False), \
+                patch('tasks.Mentorship.script_task.RuleOcr', return_value=reader), \
+                patch('tasks.Mentorship.script_task.time.sleep'):
+            result = ScriptTask.read_identity(Mock(), player, device)
+        self.assertIsNone(result)
+        start.assert_called_once_with(device)
+        player.nickname.assert_not_called()
+
     def read(self, visible, names):
         device = Mock()
         device.config.script.device.handle = 'test-device'

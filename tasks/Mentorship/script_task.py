@@ -167,9 +167,10 @@ class ScriptTask(BaseTask):
         caller can switch to the configured account.
         """
         name = device.config.script.device.handle
+        game_relaunches = 0
         for attempt in range(2):
             if not device.app_is_running():
-                if not recover_game or attempt:
+                if not recover_game or game_relaunches >= 1:
                     logger.warning(f'{name}: 游戏未运行，无法核对角色')
                     return None
                 logger.warning(f'{name}: 游戏未在前台，重新启动游戏')
@@ -177,6 +178,7 @@ class ScriptTask(BaseTask):
                 # mentorship flow has to relaunch only the game client; the
                 # emulator itself is never stopped.
                 AppControl.app_start(device)
+                game_relaunches += 1
                 deadline = time.monotonic() + wait
                 while time.monotonic() < deadline:
                     time.sleep(2)
