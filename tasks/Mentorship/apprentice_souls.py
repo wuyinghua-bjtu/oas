@@ -123,25 +123,20 @@ def _open_assist_cards(task, device):
     box = (0, 80, 1120, 640)
     reader = RuleOcr(roi=box, area=box, mode='Full', method='Default',
                      keyword='', name='mentorship_assist_adjust')
-    matches = [row for row in reader.detect_and_ocr(device.image)
-               if ''.join(row.ocr_text.split()) in ('调整', '出战式神配置')]
-    if len(matches) != 1:
+    rows = reader.detect_and_ocr(device.image)
+    matches = [row for row in rows if ''.join(row.ocr_text.split()) == '出战式神配置']
+    footer = ''.join(row.ocr_text for row in rows).replace(' ', '')
+    if len(matches) > 1 or (not matches and '点击式神区域进行配置' not in footer):
         return False
-    row = matches[0]
-    if ''.join(row.ocr_text.split()) == '出战式神配置':
-        device.click(640, 430, control_name='mentorship_open_lineup_center')
-        time.sleep(.8)
-        device.screenshot()
-        if not task.I_PREPARE_HIGHLIGHT.match(device.image):
-            return False
-        state, _ = _assist_card(device.image)
-        if state is not None:
-            return True
-        device.click(590, 350, control_name='mentorship_open_deployed_unit')
+    device.click(640, 430, control_name='mentorship_open_lineup_center')
+    time.sleep(.8)
+    device.screenshot()
+    if not task.I_PREPARE_HIGHLIGHT.match(device.image):
+        return False
+    state, _ = _assist_card(device.image)
+    if state is not None:
         return True
-    point = (box[0] + int(np.mean(row.box[:, 0])),
-             box[1] + int(np.mean(row.box[:, 1])))
-    device.click(*point, control_name='mentorship_open_assist_cards')
+    device.click(590, 350, control_name='mentorship_open_deployed_unit')
     return True
 
 

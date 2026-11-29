@@ -18,14 +18,14 @@ class AssistAdjustTests(unittest.TestCase):
     def test_existing_optional_assist_record_keeps_its_policy(self):
         self.assertTrue(_assist_win_eligible({}))
 
-    def test_confirmed_adjust_opens_cards_at_detected_position(self):
+    def test_equipment_adjust_is_not_a_lineup_entry(self):
         task, device = Mock(), Mock()
         reader = Mock()
         reader.detect_and_ocr.return_value = [SimpleNamespace(
             ocr_text='调整', box=np.array([[40, 520], [80, 520], [80, 540], [40, 540]]))]
         with patch('tasks.Mentorship.apprentice_souls.RuleOcr', return_value=reader):
-            self.assertTrue(_open_assist_cards(task, device))
-        device.click.assert_called_once_with(60, 610, control_name='mentorship_open_assist_cards')
+            self.assertFalse(_open_assist_cards(task, device))
+        device.click.assert_not_called()
 
     def test_current_formation_configuration_prompt_is_supported(self):
         task, device, reader = Mock(), Mock(), Mock()
