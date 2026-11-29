@@ -32,11 +32,11 @@ def acquire_apprentice(profile, owner):
     if state == 0:
         verify_apprentice_idle(profile, owner)
         return False
-    if state != 1:
+    if state not in (1, 2):
         raise RuntimeError('徒弟脚本状态异常，不能接管')
     for attempt in range(2):
         raw = json.loads((Path('config') / f'{profile}.json').read_text(encoding='utf-8'))
-        if raw.get('running_task') != '':
+        if state == 1 and raw.get('running_task') != '':
             raise RuntimeError('徒弟正在执行任务，不能接管')
         if attempt == 0:
             time.sleep(1)
@@ -47,11 +47,11 @@ def acquire_apprentice(profile, owner):
         for attempt in range(10):
             if asyncio.run(worker_state(port, profile)) == 0:
                 verify_apprentice_idle(profile, owner)
-                return True
+                return state == 1
             time.sleep(.5)
         raise RuntimeError('徒弟空闲监听未确认暂停')
     except Exception:
-        if paused:
+        if paused and state == 1:
             resume_apprentice(profile)
         raise
 

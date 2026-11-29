@@ -32,6 +32,16 @@ class OwnershipTests(unittest.TestCase):
         action.assert_not_called()
         verify.assert_called_once()
 
+    def test_warning_worker_is_stopped_and_not_restored(self):
+        result, action, verify = self.acquire('FindJade', [2, 0])
+        self.assertFalse(result)
+        action.assert_called_once_with(22288, 'oas_leveling', 'stop')
+        verify.assert_called_once_with('oas_leveling', 'oas1')
+
+    def test_updating_state_is_never_stopped(self):
+        with self.assertRaisesRegex(RuntimeError, '状态异常'):
+            self.acquire('', [3])
+
     def test_busy_apprentice_is_never_stopped(self):
         with patch('tasks.Mentorship.ownership._worker_action') as action:
             with self.assertRaisesRegex(RuntimeError, '正在执行'):
