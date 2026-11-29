@@ -108,6 +108,10 @@ def _assist_card(image, allowed_limits=(15,), allow_multiple=False):
     return None, None
 
 
+def _assist_win_eligible(record):
+    return not record.get('require_assist') or record.get('battle_assist_verified') is True
+
+
 def _assist_in_lineup(image):
     state, _ = _assist_card(image)
     return True if state == 'deployed' else False if state in ('available', 'exhausted') else None
@@ -243,7 +247,7 @@ def run_apprentice_souls(config, device, rounds=15, day=None, character=local_te
         device.screenshot()
         if not (detect(device.image, 'orochi_selected_one') and task.I_OROCHI_FIRE.match(device.image)):
             raise RuntimeError('未确认退出上次御魂战斗，进度保留待核对')
-        if record.get('settlement_won') is True:
+        if record.get('settlement_won') is True and _assist_win_eligible(record):
             wins += 1
             record.update(confirmed_wins=wins, pending=False, settlement_won=False)
         else:
@@ -263,10 +267,15 @@ def run_apprentice_souls(config, device, rounds=15, day=None, character=local_te
     assist_verified = False
     assist_exhausted = False
     while wins < safe_limit:
+        if record.get('require_assist'):
+            assist_verified = False
+            assist_exhausted = False
+            _set_souls_lock(task, device, False)
         device.screenshot()
         if not (detect(device.image, 'orochi_selected_one') and task.I_OROCHI_FIRE.match(device.image)):
             raise RuntimeError('御魂壹层挑战页未确认')
         record['preparing'] = True
+        record['battle_assist_verified'] = False
         _save(path, record)
         device.click(*task.I_OROCHI_FIRE.coord(), control_name='mentorship_souls_start')
         deadline = time.monotonic() + 15
@@ -295,6 +304,8 @@ def run_apprentice_souls(config, device, rounds=15, day=None, character=local_te
                     if assist_state == 'deployed':
                         logger.info('徒弟协战卡片已确认上阵')
                         assist_verified = True
+                        record['battle_assist_verified'] = True
+                        _save(path, record)
                         break
                     if assist_state is None and not opened_cards:
                         opened_cards = _open_assist_cards(task, device)
@@ -314,6 +325,12 @@ def run_apprentice_souls(config, device, rounds=15, day=None, character=local_te
                     exhausted_frames = exhausted_frames + 1 if assist_state == 'exhausted' else 0
                     if exhausted_frames >= 3:
                         device.save_screenshot(genre='mentorship_assist_not_deployed', interval=0)
+                        if record.get('require_assist'):
+                            if not _leave_preparation(task, device):
+                                raise RuntimeError('协战次数用完，无法安全退出准备页')
+                            record.update(preparing=False, pending=False)
+                            _save(path, record)
+                            raise RuntimeError('协战次数已用完，不进行无协战战斗，不计入15场')
                         logger.warning('徒弟协战式神次数已用完，改为无协战继续御魂')
                         assist_exhausted = True
                         break
@@ -345,12 +362,18 @@ def run_apprentice_souls(config, device, rounds=15, day=None, character=local_te
         _save(path, record)
         if not _return_to_souls_one(task, device):
             raise RuntimeError('御魂胜利后未确认返回壹层，进度标记为待核对')
+        if not _assist_win_eligible(record):
+            record.update(pending=False, settlement_won=False)
+            record['excluded_without_assist'] = record.get('excluded_without_assist', 0) + 1
+            _save(path, record)
+            raise RuntimeError('本场未确认协战上阵，已排除计数；需修复准备页后续跑')
         wins += 1
         record.update(confirmed_wins=wins, pending=False, settlement_won=False)
         _save(path, record)
         print(f'APPRENTICE_SOULS_CONFIRMED {wins}/{rounds}', flush=True)
         if wins < safe_limit:
-            _set_souls_lock(task, device, assist_verified or assist_exhausted)
+            _set_souls_lock(task, device, False if record.get('require_assist')
+                            else assist_verified or assist_exhausted)
     task.ui_goto_page(page_main, timeout=35)
     if unresolved:
         # Unresolved rounds are already excluded from safe_limit, so the plan

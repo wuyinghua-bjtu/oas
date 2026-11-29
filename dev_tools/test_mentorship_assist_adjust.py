@@ -4,10 +4,20 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
-from tasks.Mentorship.apprentice_souls import _open_assist_cards
+from tasks.Mentorship.apprentice_souls import _open_assist_cards, _assist_win_eligible
 
 
 class AssistAdjustTests(unittest.TestCase):
+    def test_assist_required_win_needs_positive_confirmation(self):
+        for value in (None, False, 1, 'true'):
+            self.assertFalse(_assist_win_eligible({'require_assist': True,
+                                                   'battle_assist_verified': value}))
+        self.assertTrue(_assist_win_eligible({'require_assist': True,
+                                              'battle_assist_verified': True}))
+
+    def test_existing_optional_assist_record_keeps_its_policy(self):
+        self.assertTrue(_assist_win_eligible({}))
+
     def test_confirmed_adjust_opens_cards_at_detected_position(self):
         task, device = Mock(), Mock()
         reader = Mock()
