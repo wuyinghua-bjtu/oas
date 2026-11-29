@@ -3,6 +3,7 @@ from module.config.local_values import local_text
 import json
 import hashlib
 import os
+import tempfile
 import time
 import re
 from datetime import date
@@ -189,12 +190,22 @@ def _set_souls_lock(task, device, locked):
 
 def _save(path, record):
     path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.with_suffix('.tmp')
-    with temp.open('w', encoding='utf-8') as f:
+    with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8',
+                                     dir=path.parent, prefix=path.stem + '.',
+                                     suffix='.tmp', delete=False) as f:
+        temp = Path(f.name)
         json.dump(record, f, ensure_ascii=False, indent=2)
         f.flush()
         os.fsync(f.fileno())
-    os.replace(temp, path)
+    for attempt in range(6):
+        try:
+            os.replace(temp, path)
+            return
+        except PermissionError as error:
+            if getattr(error, 'winerror', None) not in (5, 32, 33) or attempt == 5:
+                logger.error(f'徒弟进度保存失败，原记录未覆盖，待核对记录保留于 {temp}')
+                raise
+            time.sleep(.2 * (attempt + 1))
 
 
 def _return_to_souls_one(task, device):
