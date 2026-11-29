@@ -113,6 +113,23 @@ def _assist_in_lineup(image):
     return True if state == 'deployed' else False if state in ('available', 'exhausted') else None
 
 
+def _open_assist_cards(task, device):
+    if not task.I_PREPARE_HIGHLIGHT.match(device.image):
+        return False
+    box = (0, 460, 1120, 260)
+    reader = RuleOcr(roi=box, area=box, mode='Full', method='Default',
+                     keyword='', name='mentorship_assist_adjust')
+    matches = [row for row in reader.detect_and_ocr(device.image)
+               if ''.join(row.ocr_text.split()) == '调整']
+    if len(matches) != 1:
+        return False
+    row = matches[0]
+    point = (box[0] + int(np.mean(row.box[:, 0])),
+             box[1] + int(np.mean(row.box[:, 1])))
+    device.click(*point, control_name='mentorship_open_assist_cards')
+    return True
+
+
 def _leave_preparation(task, device):
     """Leave without starting and positively confirm the soul selection page."""
     deadline = time.monotonic() + 45
@@ -244,6 +261,7 @@ def run_apprentice_souls(config, device, rounds=15, day=None, character=local_te
 
     battle_config = GeneralBattleConfig()
     assist_verified = False
+    assist_exhausted = False
     while wins < safe_limit:
         device.screenshot()
         if not (detect(device.image, 'orochi_selected_one') and task.I_OROCHI_FIRE.match(device.image)):
@@ -259,24 +277,30 @@ def run_apprentice_souls(config, device, rounds=15, day=None, character=local_te
             time.sleep(.2)
         else:
             raise RuntimeError('御魂战斗未确认开始，进度标记为待核对')
-        if not assist_verified:
+        if not assist_verified and not assist_exhausted:
             deadline = time.monotonic() + 25
             exhausted_frames = 0
             drag_attempts = 0
             next_drag = 0.0
+            opened_cards = False
             while time.monotonic() < deadline:
                 device.screenshot()
                 if task.is_in_real_battle(False) or task.battle_result_visible():
                     record.update(preparing=False, pending=True)
                     _save(path, record)
                     logger.warning('指定御魂壹层已进入战斗，核验本场结算，不重复启动')
-                    assist_verified = True
                     break
                 if task.I_PREPARE_HIGHLIGHT.match(device.image):
                     assist_state, card = _assist_card(device.image)
                     if assist_state == 'deployed':
+                        logger.info('徒弟协战卡片已确认上阵')
                         assist_verified = True
                         break
+                    if assist_state is None and not opened_cards:
+                        opened_cards = _open_assist_cards(task, device)
+                        if opened_cards:
+                            time.sleep(.8)
+                            continue
                     if assist_state == 'available' and drag_attempts < 2 and time.monotonic() >= next_drag:
                         x, y = card
                         # The counter sits near the bottom of its card. Drag
@@ -291,12 +315,16 @@ def run_apprentice_souls(config, device, rounds=15, day=None, character=local_te
                     if exhausted_frames >= 3:
                         device.save_screenshot(genre='mentorship_assist_not_deployed', interval=0)
                         logger.warning('徒弟协战式神次数已用完，改为无协战继续御魂')
-                        assist_verified = True
+                        assist_exhausted = True
                         break
                 time.sleep(.4)
             else:
-                logger.warning('未能确认徒弟协战是否上阵，继续御魂战斗')
-                assist_verified = True
+                device.save_screenshot(genre='mentorship_assist_unconfirmed', interval=0)
+                if not _leave_preparation(task, device):
+                    raise RuntimeError('协战未确认上阵，无法安全退出准备页，保留进度')
+                record.update(preparing=False, pending=False)
+                _save(path, record)
+                raise RuntimeError('协战未确认上阵，已退出准备页；不自动开始无协战战斗')
         record.update(pending=True, preparing=False)
         _save(path, record)
         try:
@@ -321,8 +349,8 @@ def run_apprentice_souls(config, device, rounds=15, day=None, character=local_te
         record.update(confirmed_wins=wins, pending=False, settlement_won=False)
         _save(path, record)
         print(f'APPRENTICE_SOULS_CONFIRMED {wins}/{rounds}', flush=True)
-        if wins < safe_limit and assist_verified:
-            _set_souls_lock(task, device, True)
+        if wins < safe_limit:
+            _set_souls_lock(task, device, assist_verified or assist_exhausted)
     task.ui_goto_page(page_main, timeout=35)
     if unresolved:
         # Unresolved rounds are already excluded from safe_limit, so the plan
