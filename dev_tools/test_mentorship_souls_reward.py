@@ -3,11 +3,22 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from module.exception import GamePageUnknownError
-from tasks.Mentorship.settlement import dismiss_souls_reward, dismiss_assistant_privacy, dismiss_phone_binding
+from tasks.Mentorship.settlement import dismiss_souls_reward, dismiss_assistant_privacy, dismiss_phone_binding, dismiss_soul_fortune
 from tasks.Mentorship.script_task import ScriptTask
 
 
 class SoulsRewardTests(unittest.TestCase):
+    def test_fortune_popup_closes_without_changing_selection(self):
+        device = Mock()
+        reader = Mock()
+        reader.detect_and_ocr.return_value = [SimpleNamespace(ocr_text='御魂掉落种类可选 选定御魂 活动期间记住我的选择')]
+        with patch('tasks.Mentorship.settlement.RuleOcr', return_value=reader), \
+                patch('tasks.Mentorship.settlement.GlobalGameAssets.I_UI_BACK_RED') as button:
+            button.match.return_value = True
+            button.coord.return_value = (1210, 120)
+            self.assertTrue(dismiss_soul_fortune(device))
+        device.click.assert_called_once_with(1210, 120, control_name='mentorship_close_soul_fortune')
+
     def test_binding_prompt_goes_back_without_binding(self):
         device = Mock()
         device.active_app_display_id.return_value = 7

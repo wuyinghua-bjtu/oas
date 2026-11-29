@@ -18,13 +18,13 @@ from tasks.Orochi.script_task import ScriptTask as BaseOrochiTask
 from tasks.Component.GeneralBattle.config_general_battle import GeneralBattleConfig
 from tasks.GotoMain.script_task import ScriptTask as GotoMain
 from .vision import detect
-from .settlement import dismiss_souls_reward, dismiss_assistant_privacy
+from .settlement import dismiss_souls_reward, dismiss_assistant_privacy, dismiss_soul_fortune
 
 
 class OrochiTask(BaseOrochiTask):
     def screenshot(self):
         super().screenshot()
-        if dismiss_assistant_privacy(self.device):
+        if dismiss_assistant_privacy(self.device) or dismiss_soul_fortune(self.device):
             time.sleep(.8)
             super().screenshot()
 
@@ -169,7 +169,7 @@ def _return_to_souls_one(task, device):
     reward_attempts = 0
     while time.monotonic() < deadline:
         device.screenshot()
-        if reward_attempts < 4 and dismiss_souls_reward(device):
+        if reward_attempts < 4 and (dismiss_soul_fortune(device) or dismiss_souls_reward(device)):
             reward_attempts += 1
             time.sleep(.8)
             continue

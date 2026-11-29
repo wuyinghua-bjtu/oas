@@ -1,5 +1,6 @@
 from module.atom.ocr import RuleOcr
 from tasks.Component.GeneralBattle.assets import GeneralBattleAssets
+from tasks.GlobalGame.assets import GlobalGameAssets
 
 
 def dismiss_phone_binding(device):
@@ -10,6 +11,20 @@ def dismiss_phone_binding(device):
     if not all(label in text for label in ('关联手机', '账号安全', '绑定奖励', '前往绑定')):
         return False
     device.adb_shell(['input', '-d', str(device.active_app_display_id()), 'keyevent', '4'])
+    return True
+
+
+def dismiss_soul_fortune(device):
+    box = (440, 80, 790, 560)
+    reader = RuleOcr(roi=box, area=box, mode='Full', method='Default',
+                     keyword='', name='mentorship_soul_fortune')
+    text = ''.join(''.join(row.ocr_text.split()) for row in reader.detect_and_ocr(device.image))
+    if not all(label in text for label in ('御魂掉落种类', '选定御魂', '活动期间记住我的选择')):
+        return False
+    button = GlobalGameAssets.I_UI_BACK_RED
+    if not button.match(device.image):
+        return False
+    device.click(*button.coord(), control_name='mentorship_close_soul_fortune')
     return True
 
 

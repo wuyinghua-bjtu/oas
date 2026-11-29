@@ -11,6 +11,9 @@ from tasks.Mentorship.apprentice_souls import _return_to_souls_one
 
 class SoulsReturnTests(unittest.TestCase):
     def setUp(self):
+        fortune = patch('tasks.Mentorship.apprentice_souls.dismiss_soul_fortune', return_value=False)
+        fortune.start()
+        self.addCleanup(fortune.stop)
         reward = patch('tasks.Mentorship.apprentice_souls.dismiss_souls_reward', return_value=False)
         reward.start()
         self.addCleanup(reward.stop)
