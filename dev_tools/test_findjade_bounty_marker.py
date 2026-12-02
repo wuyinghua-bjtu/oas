@@ -6,10 +6,16 @@ import cv2
 import numpy as np
 
 from tasks.FindJade.WantedQuestsEx import sender_highlight_button
+from tasks.FindJade.script_task import recovery_requires_rescan
 from tasks.WantedQuests.explore import WQExplore
 
 
 class BountyMarkerTests(unittest.TestCase):
+    def test_recovered_unscanned_account_requires_retry(self):
+        self.assertTrue(recovery_requires_rescan(False, False))
+        self.assertTrue(recovery_requires_rescan(True, True))
+        self.assertFalse(recovery_requires_rescan(True, False))
+
     def test_plain_sword_without_highlight_is_not_clicked(self):
         template = cv2.cvtColor(cv2.imread(WQExplore.I_WQ_EXPLORE_SWORDS.file), cv2.COLOR_BGR2RGB)
         image = np.zeros((720, 1280, 3), dtype=np.uint8)

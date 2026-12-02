@@ -16,6 +16,11 @@ from tasks.GameUi.game_ui import GameUi
 from tasks.WantedQuests.config import CooperationType
 
 
+def recovery_requires_rescan(account_scanned, sender_pending):
+    """A recovered account still needs its scan unless it was already read."""
+    return not account_scanned or bool(sender_pending)
+
+
 class ScriptTask(GameUi, FindJadeAssets):
     fade_conf: FindJade= None
 
@@ -28,6 +33,8 @@ class ScriptTask(GameUi, FindJadeAssets):
         return (now - timedelta(days=1)).replace(hour=18, minute=0, second=0, microsecond=0)
 
     def run(self):
+        from tasks.GameUi import courtyard_templates
+        importlib.reload(courtyard_templates)
         # The scheduler reloads this task file, but imported adapters remain cached
         # in the long-lived worker. Refresh them at the task boundary so fixes
         # take effect on the next scheduled run without restarting the worker.
@@ -39,6 +46,7 @@ class ScriptTask(GameUi, FindJadeAssets):
         self.cooperation_report = CooperationReport(self.config.config_name)
         self.report_status = '异常结束（仅包含已识别结果）'
         self.session_recovery_attempts = 0
+        self.sender_recovery_attempts = {}
         try:
             self.run_find_jade()
         except RequestHumanTakeover:
@@ -155,7 +163,8 @@ class ScriptTask(GameUi, FindJadeAssets):
                     wq.sender_excluded_routes = {
                         (route['kind'], route['destination'])
                         for event in pending for route in event.get('excluded_routes', [])
-                        if route.get('kind') and route.get('destination')}
+                        if route.get('kind') and route.get('destination')
+                        and route.get('kind') != '探索'}
                     wq.finish_sender_cooperation()
                     self.cooperation_report.sender_finished(accountInfo)
                     if not wq.open_cooperation_board():
@@ -212,11 +221,31 @@ class ScriptTask(GameUi, FindJadeAssets):
                 had_errors = True
                 scan_complete = False
                 if self.recover_account_switch(accountInfo):
-                    self.cooperation_report.account_status(accountInfo, '已恢复登录，留待下次扫描')
+                    if self.cooperation_report.sender_pending(accountInfo):
+                        retries = getattr(self, 'sender_recovery_attempts', {})
+                        self.sender_recovery_attempts = retries
+                        key = self.cooperation_report.account_key(accountInfo)
+                        if retries.get(key, 0) >= 2:
+                            self.cooperation_report.account_status(accountInfo, '协作未完成，同号恢复次数已用尽，保留现场')
+                            raise RequestHumanTakeover('Sender cooperation remains unfinished after same-account recovery') from error
+                        retries[key] = retries.get(key, 0) + 1
+                        self.cooperation_report.account_status(accountInfo, '已恢复登录，立即重试当前未完成协作')
+                        logger.warning('Retry unfinished sender work for %s (%s/2); do not switch to another account',
+                                       accountInfo.character, retries[key])
+                        return self.run_find_jade()
+                    if recovery_requires_rescan(account_scanned, self.cooperation_report.sender_pending(accountInfo)):
+                        self.cooperation_report.account_status(accountInfo, '已恢复登录，重试当前账号扫描')
+                        logger.warning('Retry the interrupted scan for %s; do not switch to another account',
+                                       accountInfo.character)
+                        return self.run_find_jade()
+                    self.cooperation_report.account_status(accountInfo, '已恢复登录，继续扫描')
                     consecutive_hard_failures = 0
                     logger.warning('Continue the scan after recovering %s', accountInfo.character)
                     continue
                 consecutive_hard_failures += 1
+                if self.cooperation_report.sender_pending(accountInfo):
+                    self.cooperation_report.account_status(accountInfo, '协作未完成，安全恢复失败，保留现场')
+                    raise RequestHumanTakeover('Cannot recover unfinished sender cooperation; stopped without switching accounts') from error
                 self.cooperation_report.account_status(accountInfo, '已跳过，保留现场：' + type(error).__name__ + '：' + str(error))
                 if consecutive_hard_failures >= 3:
                     self.cooperation_report.account_status(accountInfo, '连续三个账号无法恢复，需要人工处理')
@@ -225,10 +254,8 @@ class ScriptTask(GameUi, FindJadeAssets):
                 continue
             except Exception as e:
                 logger.exception(e)
-                self.cooperation_report.account_status(accountInfo, '处理失败：' + type(e).__name__)
-                had_errors = True
-                if not account_scanned:
-                    scan_complete = False
+                self.cooperation_report.account_status(accountInfo, '处理失败，保留未完成任务并停止：' + type(e).__name__)
+                raise RequestHumanTakeover('FindJade unexpected error; preserve unfinished account instead of switching') from e
         if (not scan_complete or len(scanned_accounts | deferred_accounts) != len(accounts)
                 or self.refresh_period(datetime.now()) != scan_period):
             had_errors = True
@@ -371,6 +398,7 @@ class ScriptTask(GameUi, FindJadeAssets):
             "close_cooperation_detail": WantedQuestsEx.close_cooperation_detail,
             "enter_sender_exploration": WantedQuestsEx.enter_sender_exploration,
             "finish_sender_cooperation": WantedQuestsEx.finish_sender_cooperation,
+            "sender_chapter_boss": WantedQuestsEx.sender_chapter_boss,
             "find_wq": WantedQuestsEx.find_wq,
             "read_wanted_progress": module.ScriptTask.find_wq,
             "sender_exploration_visible": WantedQuestsEx.sender_exploration_visible,
