@@ -57,6 +57,15 @@ class SwitchAccount(LoginAccount, ExitGame, GameUi, SwitchAccountAssets):
 
     def switchAccount(self, skip_harvest=False):
         logger.info("start switchAccount %s-%s", self.to_account_info.character, self.to_account_info.svr)
+        self.screenshot()
+        if self.account_selector_open():
+            # A previous failed switch can leave the SDK account list open over
+            # the login page. Its dialog hides the page_login markers and would
+            # otherwise trap ui_get_current_page in its timeout loop.
+            logger.info('Close stale account selector before resolving the login page')
+            if not self.close_account_selector():
+                raise GameStuckError('Cannot close stale account selector')
+            self.screenshot()
         # 判断所处界面
         curPage = self.ui_get_current_page(skip_first_screenshot=False)
 

@@ -6,6 +6,7 @@ from module.atom.click import RuleClick
 from module.atom.gif import RuleGif
 from module.atom.image import RuleImage
 from module.atom.ocr import RuleOcr
+from module.atom.swipe import RuleSwipe
 from module.logger import logger
 from module.exception import GameStuckError
 from tasks.Component.SwitchAccount.assets import SwitchAccountAssets
@@ -26,6 +27,47 @@ def dismiss_new_server_promotion(task):
 
 
 class LoginAccount(BaseTask, SwitchAccountAssets):
+
+    def login_banner_matches(self, accountInfo):
+        box = (450, 50, 400, 60)
+        text = ''.join(item.ocr_text.replace(' ', '')
+                       for item in RuleOcr(roi=box, area=box, mode='Full', method='Default',
+                                           keyword='', name='login_selected_account_banner')
+                       .detect_and_ocr(self.device.image))
+        return accountInfo.is_account_alias(text)
+
+    def account_selector_open(self):
+        for item in self.O_SA_ACCOUNT_ACCOUNT_LIST.detect_and_ocr(self.device.image):
+            text = ''.join(item.ocr_text.split())
+            if '@' in text or '****' in text or '上次登录' in text:
+                return True
+        return False
+
+    def close_account_selector(self, attempts=3):
+        self.screenshot()
+        for attempt in range(attempts):
+            if not self.account_selector_open():
+                return True
+            self.device.click_record_clear()
+            self.click(self.C_SA_LOGIN_FORM_ACCOUNT_CLOSE_BTN)
+            time.sleep(0.5)
+            self.screenshot()
+            if self.account_selector_open() and attempt >= 1:
+                try:
+                    self.device.adb_shell(['input', '-d', str(self.device.active_app_display_id()),
+                                           'keyevent', '4'])
+                    time.sleep(0.5)
+                    self.screenshot()
+                except Exception as error:
+                    logger.warning('Back key did not close account selector: %s', error)
+        return not self.account_selector_open()
+
+    def appear(self, button, *args, **kwargs):
+        matched = super().appear(button, *args, **kwargs)
+        if matched or button is not self.I_CHECK_LOGIN_FORM:
+            return matched
+        from tasks.GameUi.login_page import current_login_page_visible
+        return current_login_page_visible(self.device.image)
 
     def wait_for_login_entry(self, timeout=15):
         """Wait for the SDK transition, including an already open user center."""
@@ -223,8 +265,24 @@ class LoginAccount(BaseTask, SwitchAccountAssets):
 
     def selectAccount(self, accountInfo: AccountInfo):
         logger.info("start selectAccount")
+        self.screenshot()
+        banner_box = (450, 50, 400, 60)
+        banner = ''.join(item.ocr_text.replace(' ', '')
+                         for item in RuleOcr(roi=banner_box, area=banner_box, mode='Full',
+                                             method='Default', keyword='',
+                                             name='login_selected_account_banner').detect_and_ocr(self.device.image))
+        if accountInfo.is_account_alias(banner):
+            # The login page already has this account selected. Its own row is
+            # absent from the account list, so searching for it can never
+            # succeed; close the selector and enter with the current account.
+            logger.info('Target account is already selected in the login banner')
+            return self.close_account_selector()
         self.O_SA_ACCOUNT_ACCOUNT_LIST.keyword = accountInfo.account
         self.O_SA_ACCOUNT_ACCOUNT_SELECTED.keyword = accountInfo.account
+        scroll_down = RuleSwipe((650, 495, 10, 10), (650, 365, 10, 10),
+                                mode='default', name='account_list_next')
+        scroll_up = RuleSwipe((650, 365, 10, 10), (650, 495, 10, 10),
+                              mode='default', name='account_list_previous')
         # 正常情况一次就行,但防不住OCR搞幺蛾子 保险起见 多来几次吧 反正挂机不差这点
         for i in range(3):
             # A list that stops moving must end the search: repeating the same
@@ -232,7 +290,14 @@ class LoginAccount(BaseTask, SwitchAccountAssets):
             previous_visible = None
             stalled = 0
             swipes = 0
+            reversed_search = False
+            scroll = scroll_down
+            remaining_frames = 100
             while 1:
+                remaining_frames -= 1
+                if remaining_frames < 0:
+                    logger.warning('Account list search did not settle within its frame budget')
+                    return False
                 self.screenshot()
                 if self.appear(self.I_SA_ACCOUNT_DROP_DOWN_CLOSED):
                     if accountInfo.is_account_alias(self.O_SA_ACCOUNT_ACCOUNT_SELECTED.ocr_single(self.device.image).strip()):
@@ -261,7 +326,7 @@ class LoginAccount(BaseTask, SwitchAccountAssets):
                         ocrResBoxList[index][2][1] - ocrResBoxList[index][1][1]]
                     if self.O_SA_ACCOUNT_ACCOUNT_LIST.area[1] + self.O_SA_ACCOUNT_ACCOUNT_LIST.area[3] > 585:
                         logger.info('Target account is clipped at list bottom; scroll it into view')
-                        self.swipe(self.S_SA_ACCOUNT_LIST_UP,1.5)
+                        self.swipe(scroll_down,1.5)
                         time.sleep(.5)
                         scroll_target=True
                         break
@@ -277,19 +342,23 @@ class LoginAccount(BaseTask, SwitchAccountAssets):
                     continue
 
                 # 未找到该账号
-                if self.appear(self.I_SA_ACCOUNT_DROP_DOWN_ADD_ACCOUNT):
-                    break
+                at_bottom = self.appear(self.I_SA_ACCOUNT_DROP_DOWN_ADD_ACCOUNT)
                 visible = tuple(''.join(item.ocr_text.split()) for item in ocrRes)
                 if visible and visible == previous_visible:
                     stalled += 1
-                    if stalled >= 2:
-                        logger.warning('Account list stopped scrolling; [ %s ] is not in this list',
-                                       accountInfo.account)
-                        self.device.click_record_clear()
-                        return False
                 else:
                     stalled = 0
-                previous_visible = visible
+                if (at_bottom and not reversed_search) or stalled >= 2:
+                    if reversed_search:
+                        logger.warning('Account list searched in both directions without a match')
+                        return False
+                    logger.info('Account list boundary reached; search earlier saved accounts')
+                    reversed_search = True
+                    scroll = scroll_up
+                    previous_visible = None
+                    stalled = 0
+                else:
+                    previous_visible = visible
                 swipes += 1
                 if swipes >= 40:
                     logger.warning('Account list reached its end; [ %s ] was not found', accountInfo.account)
@@ -297,7 +366,7 @@ class LoginAccount(BaseTask, SwitchAccountAssets):
                     return False
                 # The same swipe in a row must not accumulate into the click guard.
                 self.device.click_record_clear()
-                self.swipe(self.S_SA_ACCOUNT_LIST_UP, 1.5)
+                self.swipe(scroll, 1.5)
                 time.sleep(0.5)
         logger.info("account [ %s ] not found ", accountInfo.account)
         return False
@@ -346,6 +415,7 @@ class LoginAccount(BaseTask, SwitchAccountAssets):
         idle_rounds = 0
         last_clicks = len(self.device.click_record)
         close_attempts = 0
+        stale_selector_attempts = 0
         while 1:
             self.screenshot()
             # A login page that neither loads nor reacts must not be waited on
@@ -362,6 +432,14 @@ class LoginAccount(BaseTask, SwitchAccountAssets):
             else:
                 idle_rounds = 0
             last_clicks = len(self.device.click_record)
+            if (stale_selector_attempts < 3 and self.account_selector_open()
+                    and self.login_banner_matches(accountInfo)):
+                logger.info('Target account already selected behind an open account selector; close it')
+                self.device.click_record_clear()
+                if not self.close_account_selector():
+                    return False
+                stale_selector_attempts += 1
+                continue
             # 处于 选择服务器界面 直接点击空白区域退出该界面 进入切换账号流程
             if (self.appear(self.I_SA_CHECK_SELECT_SVR_1) or self.appear(self.I_SA_CHECK_SELECT_SVR_2)
                     or self.ocr_appear(self.O_SA_CHECK_SELECT_SVR)):
@@ -383,8 +461,7 @@ class LoginAccount(BaseTask, SwitchAccountAssets):
                 if not accountInfo.is_account_alias(self.O_SA_ACCOUNT_ACCOUNT_SELECTED.ocr_single(self.device.image).strip()):
                     # 没有找到account
                     if not self.selectAccount(accountInfo):
-                        self.ui_click_until_disappear(self.C_SA_LOGIN_FORM_ACCOUNT_CLOSE_BTN,
-                                                      stop=self.I_SA_NETEASE_GAME_LOGO)
+                        self.close_account_selector()
                         return False
                     # selectAccount 后更新图片
                     self.screenshot()
@@ -470,6 +547,8 @@ class LoginAccount(BaseTask, SwitchAccountAssets):
         """
         if (isinstance(click, RuleImage) or isinstance(click, RuleGif)) and (stop is None):
             stop = click
+        if stop is None:
+            raise ValueError('ui_click_until_disappear requires a disappearance rule')
         while 1:
             self.screenshot()
             if not self.appear(stop):
