@@ -9,6 +9,10 @@ from tasks.Orochi.assets import OrochiAssets
 from tasks.Component.GeneralBattle.config_general_battle import GeneralBattleConfig
 from module.atom.image import RuleImage
 from module.atom.click import RuleClick
+from module.atom.ocr import RuleOcr
+from tasks.FindJade.black_gold import CenteredRouteButton
+from tasks.WantedQuests.script_task import (CURRENT_DETAIL_ROWS, current_detail_goto_buttons,
+                                           normalize_wanted_route_type, parse_wanted_route)
 
 class SenderBattleFailed(GameStuckError):
     """A positively identified sender battle loss; preserve pending work."""
@@ -133,12 +137,12 @@ def close_cooperation_detail(self):
                 return
             continue
         board_frames = 0
-        if self.ui_page_appear(page_main):
+        if self.ui_page_appear(page_main) or self.ui_page_appear(page_exploration):
             main_frames += 1
             if main_frames >= 2:
                 if recovered:
                     break
-                logger.warning('FindJade detail returned to courtyard; reopen quest board once')
+                logger.warning('FindJade detail returned to courtyard or exploration; reopen quest board once')
                 recovered = True
                 if not self.open_cooperation_board():
                     break
@@ -208,7 +212,16 @@ def is_wq_remained(self):
 
 
 def sender_challenge_tickets(self):
-    text = ''.join((self.O_WQ_NUMBER.ocr(self.device.image) or '').split())
+    # O_WQ_NUMBER uses Digit mode and already returns an int; older OCR
+    # implementations returned a string or a multi-value tuple.
+    value = self.O_WQ_NUMBER.ocr(self.device.image)
+    if isinstance(value, bool):
+        return 0
+    if isinstance(value, (int, float)):
+        return int(value)
+    if isinstance(value, (list, tuple)):
+        value = next((item for item in value if isinstance(item, (int, float))), '')
+    text = ''.join(str(value or '').split())
     match = re.search(r'\d+', text)
     return int(match.group()) if match else 0
 
@@ -231,11 +244,20 @@ def finish_sender_cooperation(self):
     self.enter_sender_exploration()
     self.unwanted_boss_name_list = []
     self.want_strategy_excluding = []
-    for attempt in range(6):
+    for attempt in range(20):
         if self.sender_tracker_visible():
-            if not self.complete_traced_quests(strict=True):
-                raise GameStuckError('Sender cooperation quests are still unfinished')
-            return
+            try:
+                current, remaining, total, area = self.find_wq(
+                    self.device.image, strict_progress=True)
+                if remaining > 0:
+                    self.O_WQ_TEXT_ALL.area = area
+                    self.execute_mission(self.O_WQ_TEXT_ALL, total - current,
+                                         self.sender_challenge_tickets())
+                    sleep(1.5)
+            except SenderBattleFailed:
+                raise
+            except GameStuckError:
+                logger.warning('Sender tracker became unavailable; verify the shared cards before leaving this account')
         logger.info('悬赏追踪列表不在当前页面，改用悬赏板复核进度')
         if not self.open_cooperation_board():
             raise GameStuckError('Cannot reopen quest board to verify sender cooperation')
@@ -273,15 +295,122 @@ def finish_sender_cooperation(self):
         else:
             raise GameStuckError('Cannot open outstanding sender cooperation details')
         routes = self.sender_routes(self.device.image, self.sender_challenge_tickets())
+        target_box = (680,170,360,65)
+        target_text = ''.join(row.ocr_text for row in RuleOcr(
+            roi=target_box, area=target_box, mode='Full', method='Default', keyword='',
+            name='sender_target_identity').detect_and_ocr(self.device.image)) if getattr(self, 'black_gold_skin', False) is True else ''
+        boss_route = '击败桃花妖' in target_text
+        butterfly_boss = '击败蝴蝶精' in target_text
+        jumping_boss = '击败跳跳哥哥' in target_text
+        if butterfly_boss:
+            excluded = self.sender_excluded_routes
+            self.sender_excluded_routes = excluded - {('探索', '第六章')}
+            try:
+                routes = [route for route in self.sender_routes(self.device.image, self.sender_challenge_tickets())
+                          if route[4] == '探索' and route[1] == '第六章']
+            finally:
+                self.sender_excluded_routes = excluded
+        if jumping_boss:
+            excluded = self.sender_excluded_routes
+            self.sender_excluded_routes = excluded - {('探索', '第十二章')}
+            try:
+                routes = [route for route in self.sender_routes(self.device.image, self.sender_challenge_tickets())
+                          if route[4] == '探索' and route[1] == '第十二章']
+            finally:
+                self.sender_excluded_routes = excluded
+        if boss_route:
+            routes = [route for route in routes if route[4] == '探索' and route[1] == '第八章']
+            if not routes:
+                excluded = self.sender_excluded_routes
+                self.sender_excluded_routes = excluded - {('探索', '第八章')}
+                try:
+                    routes = [route for route in self.sender_routes(self.device.image, self.sender_challenge_tickets())
+                              if route[4] == '探索' and route[1] == '第八章']
+                finally:
+                    self.sender_excluded_routes = excluded
         if not routes:
             raise GameStuckError('No available sender route to finish cooperation')
         _, destination, per_battle, button, kind = routes[0]
         batch = 1 if kind in ('秘闻', '探索') else min(per_battle, 6)
         logger.info('FindJade board-driven follow-up: %s %s x%s', kind, destination, batch)
-        {'挑战': self.challenge, '探索': self.explore, '秘闻': self.secret,
-         '御魂': self.sender_soul}[kind](button, batch)
+        if butterfly_boss:
+            self.sender_chapter_boss(button, chapter='第六章')
+            self.enter_sender_exploration()
+            continue
+        if jumping_boss:
+            self.sender_chapter_boss(button, chapter='第十二章')
+            self.enter_sender_exploration()
+            continue
+        if boss_route:
+            self.sender_chapter_boss(button)
+            self.enter_sender_exploration()
+            continue
+        try:
+            {'挑战': self.challenge, '探索': self.explore, '秘闻': self.secret,
+             '御魂': self.sender_soul}[kind](button, batch)
+        except (GameStuckError, ExploreWantedBoss) as error:
+            if not isinstance(error, ExploreWantedBoss) and str(error) != 'Quest destination did not open after three centered clicks':
+                raise
+            if not hasattr(self, 'sender_excluded_routes'):
+                self.sender_excluded_routes = set()
+            self.sender_excluded_routes.add((kind, destination))
+            report = getattr(self, 'cooperation_report', None)
+            account = getattr(self, 'support_account', None)
+            if report is not None and account is not None:
+                for event in report.sender_pending(account):
+                    event['excluded_routes'] = [{'kind': route_kind, 'destination': route_destination}
+                                                for route_kind, route_destination in sorted(self.sender_excluded_routes)]
+                report.flush()
+            logger.warning('Sender route did not open; exclude %s %s and try another configured route', kind, destination)
+            if not isinstance(error, ExploreWantedBoss):
+                self.close_cooperation_detail()
         self.enter_sender_exploration()
     raise GameStuckError('Cannot confirm sender cooperation after board-driven retries')
+
+
+def sender_chapter_boss(self, button, chapter='第八章'):
+    from tasks.Exploration.config import UpType
+    from tasks.Exploration.base import Scene
+    deadline = monotonic() + 40
+    while monotonic() < deadline:
+        self.screenshot()
+        title_box = (90,0,240,120)
+        title = ''.join(row.ocr_text for row in RuleOcr(roi=title_box,area=title_box,
+            mode='Full',method='Default',keyword='',name='sender_boss_chapter').detect_and_ocr(self.device.image))
+        if chapter in title and self.appear(self.I_E_EXPLORATION_CLICK):
+            break
+        if self.appear(button):
+            self.click(button, interval=3)
+        sleep(.3)
+    else:
+        raise GameStuckError('Cannot confirm ' + chapter + ' before sender boss battle')
+    self.ui_click(self.I_E_EXPLORATION_CLICK, stop=self.I_E_SETTINGS_BUTTON)
+    deadline = monotonic() + 360
+    fights = 0
+    swipes = 0
+    while monotonic() < deadline:
+        scene = self.get_current_scene(reuse_screenshot=False)
+        if scene == Scene.MAIN:
+            if self.appear(self.I_BOSS_BATTLE_BUTTON):
+                if self.fire(self.I_BOSS_BATTLE_BUTTON):
+                    self.quit_explore()
+                    return
+            if fights >= 8:
+                raise GameStuckError('Sender chapter boss did not appear after eight prerequisite battles')
+            target = self.search_up_fight(UpType.ALL)
+            if target is not None and self.fire(target):
+                fights += 1
+                swipes = 0
+                continue
+            if swipes >= 12:
+                raise GameStuckError('Cannot locate chapter boss or prerequisite enemy')
+            self.swipe(self.S_SWIPE_BACKGROUND_RIGHT)
+            swipes += 1
+            sleep(1)
+        elif scene in (Scene.WORLD, Scene.ENTRANCE):
+            raise GameStuckError('Sender boss chapter exited before confirmed boss victory')
+        sleep(.2)
+    raise GameStuckError('Sender chapter boss timed out; preserve pending cooperation')
 
 
 def find_wq(self, image, strict_progress=False):
@@ -317,6 +446,7 @@ def find_wq(self, image, strict_progress=False):
                     self.sender_excluded_routes.add(old_route)
                     logger.warning('悬赏进度未增加，排除路线 %s', old_route)
                 else:
+                    self.sender_excluded_routes.discard(old_route)
                     logger.info('悬赏进度已增加：%s/%s -> %s/%s', old_current, old_total, current, total)
             self.sender_last_route_result = None
         self.sender_selected_progress = (current, total, area[1])
@@ -335,35 +465,51 @@ def sender_routes(self, image, challenge_tickets):
     limit = settings.layer_limit.value
     excluded_layers = layers[layers.index(limit):] if limit in layers else []
     routes = []
+    current_detail = self.appear(self.I_DETAIL_TRACED_CURRENT)
+    current_buttons = current_detail_goto_buttons() if current_detail else []
+    current_buttons = [CenteredRouteButton(roi_front=button.roi_front,
+                      roi_back=button.roi_back, threshold=button.threshold,
+                      method='Template matching', file=button.file)
+                      if isinstance(button, RuleImage) else button
+                      for button in current_buttons]
     for number in range(1,5):
-        button = getattr(self, f'I_GOTO_{number}')
+        button = current_buttons[number-1] if current_detail else getattr(self, f'I_GOTO_{number}')
         if not self.appear(button):
             logger.info('FindJade skipped route %s: Go button unavailable', number)
             continue
-        kind = ''.join(getattr(self,f'O_WQ_TYPE_{number}').ocr(image).split())
+        if current_detail:
+            height = CURRENT_DETAIL_ROWS[number-1]
+            def read_field(box, field):
+                return RuleOcr(roi=box, area=box, mode='Single', method='Default',
+                               keyword='', name=f'findjade_current_{number}_{field}').ocr(image)
+            kind = normalize_wanted_route_type(read_field((636,height,73,35), 'type'))
+            text = read_field((716,height,315,38), 'info')
+        else:
+            kind = ''.join(getattr(self,f'O_WQ_TYPE_{number}').ocr(image).split())
+            text = getattr(self,f'O_WQ_INFO_{number}').ocr(image)
         # A shikigami-fragment dungeon completes the bounty in one deterministic
         # run and does not spend challenge tickets, so it always outranks the
         # configured group order. Keep the challenge executor for entry.
         fragment = kind.startswith('式神')
         if fragment:
-            kind = '挑战'
+            logger.info('FindJade skipped fragment route: no verified fragment entry controller')
+            continue
         if kind not in ('挑战','探索','秘闻','御魂') or kind not in priority:
             continue
         if kind == '挑战' and not fragment and challenge_tickets <= 0:
             continue
-        text = getattr(self,f'O_WQ_INFO_{number}').ocr(image)
-        match = re.fullmatch(r'(.+?)[(（]数量[:：]\s*(\d+)[)）]?', text.strip())
-        if not match or int(match.group(2)) < 1:
+        parsed = parse_wanted_route(text)
+        if parsed is None:
             continue
-        destination = match.group(1)
+        destination, quantity = parsed
         if '安梦奇缘' in ''.join(destination.split()):
             logger.info('FindJade skipped excluded bounty destination: %s', destination)
             continue
         if kind == '秘闻' and any(destination.endswith(layer) for layer in excluded_layers):
             continue
         order = -1 if fragment else priority.index(kind)
-        route = (order, destination, int(match.group(2)),button,kind)
-        if (kind,destination) not in self.sender_excluded_routes:
+        route = (order, destination, quantity,button,kind)
+        if (kind,destination) not in getattr(self, 'sender_excluded_routes', set()):
             routes.append(route)
             if fragment:
                 logger.info('FindJade fragment dungeon takes first priority: %s', destination)
@@ -397,7 +543,7 @@ def execute_mission(self, ocr, num_want, num_challenge):
         raise GameStuckError('Invalid sender quest progress coordinates')
     target = RuleClick((x, y, w, h), (x, y, w, h), name='findjade_tracked_progress')
     self.screenshot()
-    if not self.appear(self.I_TRACE_TRUE):
+    if not (self.appear(self.I_TRACE_TRUE) or self.appear(self.I_DETAIL_TRACED_CURRENT)):
         if not self.sender_exploration_visible():
             raise GameStuckError('Sender exploration no longer visible before opening quest')
         self.click(target)
@@ -405,19 +551,34 @@ def execute_mission(self, ocr, num_want, num_challenge):
         while monotonic() < deadline:
             sleep(.2)
             self.screenshot()
-            if self.appear(self.I_TRACE_TRUE):
+            if self.appear(self.I_TRACE_TRUE) or self.appear(self.I_DETAIL_TRACED_CURRENT):
                 break
         else:
             raise GameStuckError('Cannot open sender quest destination details')
     if not hasattr(self,'sender_excluded_routes'):
         self.sender_excluded_routes=set()
+    target_box = (680,170,360,65)
+    target_text = ''.join(row.ocr_text for row in RuleOcr(
+        roi=target_box, area=target_box, mode='Full', method='Default', keyword='',
+        name='sender_execute_target').detect_and_ocr(self.device.image)) if getattr(self, 'black_gold_skin', False) is True else ''
+    butterfly_boss = '击败蝴蝶精' in target_text
+    if butterfly_boss:
+        self.sender_excluded_routes.discard(('探索', '第六章'))
     routes = self.sender_routes(self.device.image,num_challenge)
+    if butterfly_boss:
+        routes = [route for route in routes if route[4] == '探索' and route[1] == '第六章']
     if not routes:
         raise GameStuckError('No available sender quest route: all Go buttons are missing, locked, or excluded')
     _,destination,per_battle,button,kind=routes[0]
     count=(num_want+per_battle-1)//per_battle
     batch_count = 1 if kind in ('秘闻', '探索') else count
     logger.info('FindJade selected available route: %s %s, count=%s',kind,destination,batch_count)
+    if butterfly_boss:
+        self.sender_chapter_boss(button, chapter='第六章')
+        progress = getattr(self, 'sender_selected_progress', None)
+        if progress is not None:
+            self.sender_last_route_result = (*progress, (kind, destination))
+        return
     action={'挑战':self.challenge,'探索':self.explore,'秘闻':self.secret,'御魂':self.sender_soul}[kind]
     try:
         # Secret zones may automatically select the next unlocked floor.
@@ -461,11 +622,84 @@ def sender_soul(self, goto, count):
     self.enter_sender_exploration()
 
 
+def sender_highlight_button(image):
+    import cv2
+    import numpy as np
+    from tasks.Exploration.assets import ExplorationAssets
+    from tasks.Exploration.version import HighlightGif
+    from tasks.WantedQuests.explore import WQExplore
+    hsv = cv2.cvtColor(image, cv2.COLOR_RGB2HSV)
+    gold = ((hsv[:, :, 0] >= 15) & (hsv[:, :, 0] <= 40)
+            & (hsv[:, :, 1] > 70) & (hsv[:, :, 2] > 210))
+    rows, columns = np.ogrid[:image.shape[0], :image.shape[1]]
+    swords = WQExplore.I_WQ_EXPLORE_SWORDS.match_all_any(image)
+    candidates = []
+    for score, left, top, width, height in swords:
+        center_x, center_y = left + width // 2, top + height // 2
+        distance = (columns - center_x) ** 2 + (rows - center_y) ** 2
+        ring = (distance >= 32 ** 2) & (distance <= 52 ** 2)
+        if not ring.any():
+            continue
+        ratio = float(gold[ring].mean())
+        candidates.append((ratio, left, top, width, height))
+    highlight = HighlightGif(targets=[
+        ExplorationAssets.I_LIGHT1, ExplorationAssets.I_LIGHT2,
+        ExplorationAssets.I_LIGHT3, ExplorationAssets.I_LIGHT4,
+        ExplorationAssets.I_LIGHT5, ExplorationAssets.I_LIGHT6,
+        ExplorationAssets.I_LIGHT7, ExplorationAssets.I_LIGHT8,
+        ExplorationAssets.I_LIGHT9, ExplorationAssets.I_LIGHT10,
+        ExplorationAssets.I_LIGHT11, ExplorationAssets.I_LIGHT12,
+        ExplorationAssets.I_LIGHT13, ExplorationAssets.I_LIGHT14,
+    ])
+    highlighted, target = highlight.search(image)
+    candidates.sort(reverse=True)
+    ring_candidate = None
+    if candidates and candidates[0][0] >= .08:
+        if len(candidates) > 1 and candidates[0][0] - candidates[1][0] < .04:
+            return None
+        ring_candidate = candidates[0]
+    if ring_candidate is None and highlighted:
+        hx, hy, hw, hh = target.roi_front
+        # The glowing selection ring is the target identity. Multiple plain
+        # crossed-swords icons can exist on the same map; clicking the best
+        # generic one wastes a battle and may fight a non-bounty enemy.
+        inside = []
+        for score, left, top, width, height in swords:
+            x, y = left + width / 2, top + height / 2
+            if hx <= x <= hx + hw and hy <= y <= hy + hh:
+                inside.append((score, left, top, width, height))
+        if inside:
+            _, left, top, width, height = max(inside)
+            return RuleImage((left, top, width, height),
+                             (max(100, left - 15), max(170, top - 15), width + 30, height + 30),
+                             'Template matching', .9, WQExplore.I_WQ_EXPLORE_SWORDS.file)
+        logger.info('FindJade highlighted bounty target has no nearby sword icon; use glow center')
+        left, top = int(hx + hw / 2) - 18, int(hy + hh / 2) - 18
+        return RuleImage((left, top, 37, 36), (left, top, 37, 36),
+                         'Template matching', .9, WQExplore.I_WQ_EXPLORE_SWORDS.file)
+    if ring_candidate is not None:
+        _, left, top, width, height = ring_candidate
+    else:
+        # A plain crossed-swords icon only proves that an enemy is
+        # challengeable. Clicking it can consume stamina on an unrelated
+        # enemy, so wait for the animated glow or the gold ring instead.
+        logger.info('FindJade no highlighted bounty target in this frame')
+        return None
+    return RuleImage((left, top, width, height),
+                     (max(100, left - 15), max(170, top - 15), width + 30, height + 30),
+                     'Template matching', .9, WQExplore.I_WQ_EXPLORE_SWORDS.file)
+
+
 def sender_fire(self, button):
     """Never continue an exploration after an unambiguous battle loss."""
     # Do not spend a throttled click-until-disappear loop on the enemy
     # marker: the preparation countdown may expire before assist inspection.
     self.screenshot()
+    if button is self.TEMPLATE_GIF:
+        current_highlight = sender_highlight_button(self.device.image)
+        if current_highlight is None:
+            return False
+        button = current_highlight
     if not self.appear(button):
         return False
     from tasks.FindJade.assist import prepare_exploration_assist_entry
@@ -473,6 +707,19 @@ def sender_fire(self, button):
     # The OCR above does not move the map; rematch the enemy before clicking.
     if not self.appear(button):
         return False
+    if button is self.TEMPLATE_GIF:
+        center_x, center_y = button.coord()
+        left = max(0, int(center_x) - 110)
+        top = max(0, int(center_y) - 200)
+        right = min(1280, int(center_x) + 110)
+        bottom = min(720, int(center_y) + 80)
+        from tasks.WantedQuests.explore import WQExplore
+        button = RuleImage(roi_front=(left, top, 37, 36),
+                           roi_back=(left, top, right - left, bottom - top),
+                           threshold=.9, method='Template matching',
+                           file=WQExplore.I_WQ_EXPLORE_SWORDS.file)
+        if not self.appear(button):
+            return False
     self.device.save_screenshot(genre='findjade_before_enemy', interval=0)
     x, y = button.coord()
     self.device.click(int(x), int(y), control_name='sender_enemy_start')
