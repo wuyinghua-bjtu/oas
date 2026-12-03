@@ -19,7 +19,7 @@ from tasks.Component.SwitchSoul.switch_soul import SwitchSoul
 from tasks.AreaBoss.assets import AreaBossAssets
 from tasks.AreaBoss.config_boss import AreaBossFloor
 from module.logger import logger
-from module.exception import TaskEnd, GameStuckError
+from module.exception import TaskEnd, GameStuckError, GameSessionExpiredError
 from module.atom.image import RuleImage
 from module.atom.swipe import RuleSwipe
 from module.base.timer import Timer
@@ -28,6 +28,10 @@ from typing import List
 
 class AreaBossDefeated(GameStuckError):
     """The game explicitly reported a battle defeat."""
+
+
+class NoEligibleBounty(GameStuckError):
+    """No accessible bounty could be confirmed at ultra difficulty."""
 
 
 class ScriptTask(GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
@@ -48,33 +52,33 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
     def run_daily_two_bosses(self):
         """One maximum-popularity bounty and one specifically identified favorite."""
         stage = '准备地域鬼王'
-        succeeded = False
         marker = Path('config') / f'.area_boss_{self.config.config_name}_daily_progress'
+        day = datetime.now().date()
         try:
             progress = marker.read_text(encoding='utf-8').strip() if marker.exists() else ''
-            if progress == f'{datetime.now().date()}:first_battle':
+            favorite_done = progress in (f'{day}:favorite_complete', f'{day}:bounty_after_favorite')
+            if progress in (f'{day}:first_battle', f'{day}:bounty_after_favorite'):
                 self.screenshot()
                 if not (self.is_in_real_battle(False) or self.battle_result_visible()):
                     raise GameStuckError('已有未确认的悬赏鬼王战斗，请先确认结果')
                 logger.info('恢复等待当前悬赏鬼王战斗，不重复发起挑战')
                 stage = '等待已开始的悬赏鬼王战斗'
                 if not self.battle_wait(False):
-                    marker.unlink(missing_ok=True)
+                    self._restore_favorite_progress(marker, day, favorite_done)
                     raise AreaBossDefeated('已开始的悬赏鬼王战斗失败')
                 if not self.wait_until_appear(self.I_AB_CLOSE_RED, wait_time=25):
                     raise GameStuckError('战斗后没有返回鬼王详情')
                 self.ui_click_until_disappear(self.I_AB_CLOSE_RED, interval=1)
-                marker.write_text(f'{datetime.now().date()}:first_complete', encoding='utf-8')
-                progress = f'{datetime.now().date()}:first_complete'
-            if progress == f'{datetime.now().date()}:first_complete':
-                stage = '查找收藏中的鲤鱼精'
-                self.open_favorite_species(self.config.area_boss.boss.favorite_species)
+                progress = f'{day}:first_complete' if not favorite_done else f'{day}:both_complete'
+                marker.write_text(progress, encoding='utf-8')
+            if progress == f'{day}:first_complete':
                 stage = '挑战收藏中的鲤鱼精'
+                self.open_favorite_species(self.config.area_boss.boss.favorite_species)
                 self.fight_open_detail_preserving_debuffs()
-                marker.unlink(missing_ok=True)
-                logger.info('Daily area boss: both requested battles succeeded')
-                self.go_back()
-                succeeded = True
+                progress = f'{day}:both_complete'
+                marker.write_text(progress, encoding='utf-8')
+            if progress == f'{day}:both_complete':
+                self._finish_daily_area_boss(marker)
                 return
             # A manually triggered run can start while the game is still at
             # login. Recover the session before attempting page navigation.
@@ -96,38 +100,62 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
                 raise GameStuckError('无法进入地域鬼王')
 
             stage = '查找人数最多的悬赏鬼王'
-            self.open_maximum_bounty()
+            try:
+                self.open_maximum_bounty()
+            except NoEligibleBounty as error:
+                if not favorite_done:
+                    stage = '挑战收藏中的鲤鱼精'
+                    self.open_favorite_species(self.config.area_boss.boss.favorite_species)
+                    self.fight_open_detail_preserving_debuffs()
+                    marker.write_text(f'{day}:favorite_complete', encoding='utf-8')
+                logger.warning('%s；收藏已完成，下次仅重试悬赏', error)
+                self.go_back()
+                self.schedule_daily_area_boss(False)
+                return
             stage = '挑战人数最多的悬赏鬼王'
             try:
-                self.fight_open_detail_preserving_debuffs(pending_marker=marker)
+                pending_state = 'bounty_after_favorite' if favorite_done else 'first_battle'
+                self.fight_open_detail_preserving_debuffs(pending_marker=marker, pending_state=pending_state)
             except AreaBossDefeated:
                 # A confirmed defeat is safe to retry; an interrupted or
                 # unrecognized fight must keep its pending marker.
-                marker.unlink(missing_ok=True)
+                self._restore_favorite_progress(marker, day, favorite_done)
                 raise
-            marker.write_text(f'{datetime.now().date()}:first_complete', encoding='utf-8')
-
-            stage = '查找收藏中的鲤鱼精'
-            self.open_favorite_species(self.config.area_boss.boss.favorite_species)
-            stage = '挑战收藏中的鲤鱼精'
-            self.fight_open_detail_preserving_debuffs()
-            marker.unlink(missing_ok=True)
-            logger.info('Daily area boss: both requested battles succeeded')
-            self.go_back()
-            succeeded = True
+            if not favorite_done:
+                marker.write_text(f'{day}:first_complete', encoding='utf-8')
+                stage = '挑战收藏中的鲤鱼精'
+                self.open_favorite_species(self.config.area_boss.boss.favorite_species)
+                self.fight_open_detail_preserving_debuffs()
+            marker.write_text(f'{day}:both_complete', encoding='utf-8')
+            self._finish_daily_area_boss(marker)
+        except GameSessionExpiredError:
+            raise
         except Exception as error:
             logger.exception(f'地域鬼王失败：{stage}: {error}')
             self.notify_daily_failure(stage, error)
-        finally:
-            now = datetime.now()
-            if succeeded:
-                target = now.replace(hour=15, minute=0, second=0, microsecond=0)
-                if target <= now:
-                    target += timedelta(days=1)
-            else:
-                target = now + timedelta(minutes=30)
-            self.set_next_run(task='AreaBoss', finish=True, server=False, target=target)
-        raise TaskEnd('AreaBoss')
+            self.schedule_daily_area_boss(False)
+
+    @staticmethod
+    def _restore_favorite_progress(marker, day, favorite_done):
+        if favorite_done:
+            marker.write_text(f'{day}:favorite_complete', encoding='utf-8')
+        else:
+            marker.unlink(missing_ok=True)
+
+    def _finish_daily_area_boss(self, marker):
+        logger.info('Daily area boss: both requested battles succeeded')
+        self.go_back()
+        self.schedule_daily_area_boss(True)
+        marker.unlink(missing_ok=True)
+
+    def schedule_daily_area_boss(self, succeeded):
+        now = datetime.now()
+        target = now + timedelta(minutes=30)
+        if succeeded:
+            target = now.replace(hour=15, minute=0, second=0, microsecond=0)
+            if target <= now:
+                target += timedelta(days=1)
+        self.set_next_run(task='AreaBoss', finish=True, server=False, target=target)
 
     def enter_area_boss(self):
         """Retry the known entrance while the exploration page is visible."""
@@ -243,7 +271,7 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
                 logger.info('已读取悬赏鬼王 %s，挑战人数 %s', name, count)
                 self.ui_click_until_disappear(self.I_AB_CLOSE_RED, interval=1)
         if not candidates:
-            raise GameStuckError('没有确认支持极难度的悬赏鬼王，未发起普通挑战')
+            raise NoEligibleBounty('没有确认支持极难度的悬赏鬼王')
         expected, count = max(candidates.items(), key=lambda item: item[1])
         for bottom, positions in groups:
             self._position_reward_list(bottom=bottom)
@@ -325,10 +353,10 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
                 raise GameStuckError('切换十星后未能恢复原有减益')
         logger.info(f'已确认极十星，保留 {sum(before)} 项减益')
 
-    def fight_open_detail_preserving_debuffs(self, pending_marker=None):
+    def fight_open_detail_preserving_debuffs(self, pending_marker=None, pending_state='first_battle'):
         self.ensure_ten_stars_preserving_debuffs()
         if pending_marker is not None:
-            pending_marker.write_text(f'{datetime.now().date()}:first_battle', encoding='utf-8')
+            pending_marker.write_text(f'{datetime.now().date()}:{pending_state}', encoding='utf-8')
         if not self.start_fight():
             raise AreaBossDefeated('地域鬼王挑战失败')
         if not self.wait_until_appear(self.I_AB_CLOSE_RED, wait_time=25):
@@ -360,7 +388,8 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
         con = self.config.area_boss.boss
 
         if con.daily_bounty_and_favorite:
-            return self.run_daily_two_bosses()
+            self.run_daily_two_bosses()
+            raise TaskEnd('AreaBoss')
 
         if self.config.area_boss.switch_soul.enable:
             self.ui_get_current_page()

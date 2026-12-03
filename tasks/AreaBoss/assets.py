@@ -34,17 +34,17 @@ class AreaBossAssets:
 	# 筛选中 除悬赏外 滑动到最底部时 第三个boss的头像位置 即倒数第一个 
 	C_AB_BOSS_PHOTO_MINUS_1 = RuleClick(roi_front=(940,560,95,70), roi_back=(940,560,95,70), name="ab_boss_photo_minus_1")
 	# 筛选中 悬赏中 第一个boss的头像位置 
-	C_AB_BOSS_REWARD_PHOTO_1 = RuleClick(roi_front=(940,250,95,70), roi_back=(940,250,95,70), name="ab_boss_reward_photo_1")
+	C_AB_BOSS_REWARD_PHOTO_1 = RuleClick(roi_front=(1101,288,28,28), roi_back=(1101,288,28,28), name="ab_boss_reward_photo_1")
 	# 筛选中 悬赏中 第二个boss的头像位置 
-	C_AB_BOSS_REWARD_PHOTO_2 = RuleClick(roi_front=(940,375,95,70), roi_back=(940,375,95,70), name="ab_boss_reward_photo_2")
+	C_AB_BOSS_REWARD_PHOTO_2 = RuleClick(roi_front=(1101,413,28,28), roi_back=(1101,413,28,28), name="ab_boss_reward_photo_2")
 	# 筛选中 悬赏中 第三个boss的头像位置 
-	C_AB_BOSS_REWARD_PHOTO_3 = RuleClick(roi_front=(940,500,95,70), roi_back=(940,500,95,70), name="ab_boss_reward_photo_3")
+	C_AB_BOSS_REWARD_PHOTO_3 = RuleClick(roi_front=(1101,538,28,28), roi_back=(1101,538,28,28), name="ab_boss_reward_photo_3")
 	# 筛选中 悬赏中 滑动到最底部时 第一个boss的头像位置 即倒数第三个 
-	C_AB_BOSS_REWARD_PHOTO_MINUS_3 = RuleClick(roi_front=(940,335,95,70), roi_back=(940,335,95,70), name="ab_boss_reward_photo_minus_3")
+	C_AB_BOSS_REWARD_PHOTO_MINUS_3 = RuleClick(roi_front=(1101,375,28,28), roi_back=(1101,375,28,28), name="ab_boss_reward_photo_minus_3")
 	# 筛选中 悬赏中 滑动到最底部时 第二个boss的头像位置 即倒数第二个 
-	C_AB_BOSS_REWARD_PHOTO_MINUS_2 = RuleClick(roi_front=(940,460,95,70), roi_back=(940,460,95,70), name="ab_boss_reward_photo_minus_2")
+	C_AB_BOSS_REWARD_PHOTO_MINUS_2 = RuleClick(roi_front=(1101,500,28,28), roi_back=(1101,500,28,28), name="ab_boss_reward_photo_minus_2")
 	# 筛选中 悬赏中 滑动到最底部时 第三个boss的头像位置 即倒数第一个 
-	C_AB_BOSS_REWARD_PHOTO_MINUS_1 = RuleClick(roi_front=(940,585,95,70), roi_back=(940,585,95,70), name="ab_boss_reward_photo_minus_1")
+	C_AB_BOSS_REWARD_PHOTO_MINUS_1 = RuleClick(roi_front=(1101,625,28,28), roi_back=(1101,625,28,28), name="ab_boss_reward_photo_minus_1")
 	# 当前选择 的极地鬼层数 
 	C_AB_JI_FLOOR_SELECTED = RuleClick(roi_front=(380,120,70,30), roi_back=(380,120,70,30), name="ab_ji_floor_selected")
 

@@ -1,12 +1,39 @@
 import unittest
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from module.exception import GameStuckError
-from tasks.AreaBoss.script_task import ScriptTask
+from module.exception import GameSessionExpiredError, GameStuckError
+from tasks.AreaBoss.script_task import NoEligibleBounty, ScriptTask
 
 
 class AreaBossRecoveryTests(unittest.TestCase):
+    def test_missing_bounty_completes_favorite_once_and_retries_bounty(self):
+        task = Mock()
+        task.config.area_boss.switch_soul = SimpleNamespace(enable=False, enable_switch_by_name=False)
+        task.open_maximum_bounty.side_effect = NoEligibleBounty('no eligible bounty')
+        with patch('tasks.AreaBoss.script_task.Path') as path:
+            marker = path.return_value.__truediv__.return_value
+            marker.exists.return_value = True
+            marker.read_text.side_effect = ['', f'{datetime.now().date()}:favorite_complete']
+            ScriptTask.run_daily_two_bosses(task)
+            ScriptTask.run_daily_two_bosses(task)
+        task.open_favorite_species.assert_called_once()
+        task.fight_open_detail_preserving_debuffs.assert_called_once()
+        marker.write_text.assert_called_once_with(f'{datetime.now().date()}:favorite_complete', encoding='utf-8')
+        self.assertEqual(task.schedule_daily_area_boss.call_count, 2)
+        task.schedule_daily_area_boss.assert_called_with(False)
+
+    def test_expired_session_reaches_scheduler_without_delay(self):
+        task = Mock()
+        task.ui_get_current_page.side_effect = GameSessionExpiredError('expired')
+        with patch('tasks.AreaBoss.script_task.Path') as path:
+            path.return_value.__truediv__.return_value.exists.return_value = False
+            with self.assertRaises(GameSessionExpiredError):
+                ScriptTask.run_daily_two_bosses(task)
+        task.schedule_daily_area_boss.assert_not_called()
+        task.notify_daily_failure.assert_not_called()
+
     def make_task(self):
         task = SimpleNamespace(
             screenshot=Mock(), device=SimpleNamespace(save_screenshot=Mock()),

@@ -55,38 +55,38 @@
   },
   {
     "itemName": "ab_boss_reward_photo_1",
-    "roiFront": "940,250,95,70",
-    "roiBack": "940,250,95,70",
+    "roiFront": "1101,288,28,28",
+    "roiBack": "1101,288,28,28",
     "description": "筛选中 悬赏中 第一个boss的头像位置"
   },
   {
     "itemName": "ab_boss_reward_photo_2",
-    "roiFront": "940,375,95,70",
-    "roiBack": "940,375,95,70",
+    "roiFront": "1101,413,28,28",
+    "roiBack": "1101,413,28,28",
     "description": "筛选中 悬赏中 第二个boss的头像位置"
   },
   {
     "itemName": "ab_boss_reward_photo_3",
-    "roiFront": "940,500,95,70",
-    "roiBack": "940,500,95,70",
+    "roiFront": "1101,538,28,28",
+    "roiBack": "1101,538,28,28",
     "description": "筛选中 悬赏中 第三个boss的头像位置"
   },
   {
     "itemName": "ab_boss_reward_photo_minus_3",
-    "roiFront": "940,335,95,70",
-    "roiBack": "940,335,95,70",
+    "roiFront": "1101,375,28,28",
+    "roiBack": "1101,375,28,28",
     "description": "筛选中 悬赏中 滑动到最底部时 第一个boss的头像位置 即倒数第三个"
   },
   {
     "itemName": "ab_boss_reward_photo_minus_2",
-    "roiFront": "940,460,95,70",
-    "roiBack": "940,460,95,70",
+    "roiFront": "1101,500,28,28",
+    "roiBack": "1101,500,28,28",
     "description": "筛选中 悬赏中 滑动到最底部时 第二个boss的头像位置 即倒数第二个"
   },
   {
     "itemName": "ab_boss_reward_photo_minus_1",
-    "roiFront": "940,585,95,70",
-    "roiBack": "940,585,95,70",
+    "roiFront": "1101,625,28,28",
+    "roiBack": "1101,625,28,28",
     "description": "筛选中 悬赏中 滑动到最底部时 第三个boss的头像位置 即倒数第一个"
   },
   {
