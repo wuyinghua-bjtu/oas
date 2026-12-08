@@ -70,6 +70,11 @@ class GameUi(BaseTask, GameUiAssets):
         """
         self.maybe_screenshot(skip_first_screenshot)
         if page is page_main:
+        if page is page_login:
+            if self.appear(page.check_button, interval):
+                return True
+            from tasks.GameUi.login_page import current_login_page_visible
+            return current_login_page_visible(self.device.image)
             from tasks.GameUi.courtyard_templates import CourtyardTemplateAssets
             if (not self.appear(self.I_CHECK_EXPLORATION)
                     and CourtyardTemplateAssets.menu_visible(self.device.image)):

@@ -12,11 +12,12 @@ from cached_property import cached_property
 from module.atom.image import RuleImage
 from module.atom.ocr import RuleOcr
 from module.base.timer import Timer
-from module.exception import TaskEnd, GameStuckError
+from module.exception import TaskEnd, GameStuckError, GamePageUnknownError
 from module.logger import logger
 from tasks.Component.Costume.config import MainType
 from tasks.Component.GeneralBattle.general_battle import GeneralBattle
 from tasks.Component.GeneralBattle.config_general_battle import GeneralBattleConfig
+from tasks.Component.SwitchSoul.switch_soul import SwitchSoul
 from tasks.GameUi.page import page_main, page_exploration, page_shikigami_records
 from tasks.Secret.script_task import ScriptTask as SecretScriptTask
 from tasks.WantedQuests.assets import WantedQuestsAssets
@@ -73,10 +74,7 @@ class ScriptTask(WQExplore, SecretScriptTask, WantedQuestsAssets):
     I_TRACE_DISABLE_CURRENT = RuleImage(roi_front=(1146,598,79,76), roi_back=(1100,570,150,130), threshold=0.8, method='Template matching', file='./tasks/WantedQuests/wq/wq_trace_disable_current.png')
     I_DETAIL_TRACED_CURRENT = RuleImage(roi_front=(1147,556,79,76), roi_back=(1110,530,135,125), threshold=0.8, method='Template matching', file='./tasks/WantedQuests/wq/wq_detail_traced_current.png')
     def preset_already_equipped(self):
-        if self.appear(self.I_SOU_ALREADY_EQUIPPED):
-            return True
-        ocr = RuleOcr(roi=(380,210,510,65), area=(380,210,510,65), mode='Full', method='Default', keyword='', name='wanted_soul_equipped')
-        return any('全队正在使用预设御魂' in ''.join(item.ocr_text.split()) for item in ocr.detect_and_ocr(self.device.image))
+        return SwitchSoul.preset_already_equipped(self)
     want_strategy_excluding: list[list] = []  # 不需要执行的
     # 追踪界面(显示"前往"按钮的界面,左上角位置,神秘任务不好使)显示以下名称时,任务不再执行
     unwanted_boss_name_list: list = []
@@ -91,21 +89,35 @@ class ScriptTask(WQExplore, SecretScriptTask, WantedQuestsAssets):
             import re
             self.unwanted_boss_name_list = re.split(r"[，,]", unwanted_boss_names)
 
-        # 自动换御魂
-        if con.switch_soul_config.enable:
-            self.ui_get_current_page()
-            self.ui_goto(page_shikigami_records)
-            self.run_switch_soul(con.switch_soul_config.switch_group_team)
-        if con.switch_soul_config.enable_switch_by_name:
-            self.ui_get_current_page()
-            self.ui_goto(page_shikigami_records)
-            self.run_switch_soul_by_name(con.switch_soul_config.group_name, con.switch_soul_config.team_name)
-
         preSuc = False
-        if (self.get_config()).cooperation_only:
-            preSuc = self.pre_work_cooperation_only()
-        else:
-            preSuc = self.pre_work()
+        for attempt in range(3):
+            try:
+                if con.switch_soul_config.enable:
+                    self.ui_get_current_page()
+                    if not self.ui_goto(page_shikigami_records):
+                        raise GameStuckError('悬赏御魂切换入口未确认')
+                    self.run_switch_soul(con.switch_soul_config.switch_group_team)
+                if con.switch_soul_config.enable_switch_by_name:
+                    self.ui_get_current_page()
+                    if not self.ui_goto(page_shikigami_records):
+                        raise GameStuckError('悬赏御魂切换入口未确认')
+                    self.run_switch_soul_by_name(con.switch_soul_config.group_name, con.switch_soul_config.team_name)
+                preSuc = (self.pre_work_cooperation_only() if self.get_config().cooperation_only
+                          else self.pre_work())
+                if preSuc:
+                    break
+            except (GameStuckError, GamePageUnknownError) as error:
+                logger.warning(f'悬赏前置恢复第 {attempt + 1}/3 次：{error}')
+            if attempt < 2:
+                from tasks.GotoMain.script_task import ScriptTask as GotoMain
+                self.device.stuck_record_clear()
+                self.device.click_record_clear()
+                try:
+                    GotoMain(self.config, self.device).run()
+                except TaskEnd:
+                    pass
+                except (GameStuckError, GamePageUnknownError) as error:
+                    logger.warning(f'悬赏安全返回未确认：{error}')
         if not preSuc:
             # An unrecognized board is not evidence that quests are complete.
             logger.error('悬赏封印界面未能识别，任务没有确认完成')
@@ -233,6 +245,7 @@ class ScriptTask(WQExplore, SecretScriptTask, WantedQuestsAssets):
         reward_clicks = 0
         sealed_previous_frame = None
         sealed_unchanged = 0
+        board_deadline = Timer(90).start()
         while 1:
             self.screenshot()
             if self.ui_reward_appear_click():
@@ -241,6 +254,10 @@ class ScriptTask(WQExplore, SecretScriptTask, WantedQuestsAssets):
                 continue
             reward_button = completed_reward_button(self.device.image)
             if reward_button:
+            if board_deadline.reached():
+                logger.warning('悬赏板前置等待超时，不将未识别界面记为完成')
+                self.device.save_screenshot(genre='wanted_quests_board_timeout', interval=0)
+                return False
                 if monotonic() - last_reward_click >= 3:
                     if reward_clicks >= 3:
                         logger.warning('悬赏领奖按钮重复出现，稍后重试')

@@ -30,6 +30,22 @@ from tasks.GotoMain.script_task import ScriptTask as GotoMain
 from tasks.Mentorship.settlement import dismiss_souls_reward, dismiss_assistant_privacy, dismiss_phone_binding, dismiss_soul_fortune
 
 
+def wait_for_connection(device, wait=45):
+    box = (350, 230, 580, 260)
+    reader = RuleOcr(roi=box, area=box, mode='Full', method='Default',
+                     keyword='', name='mentorship_connection')
+    deadline = time.monotonic() + wait
+    while True:
+        device.screenshot()
+        text = ''.join(''.join(str(row.ocr_text).split())
+                       for row in reader.detect_and_ocr(device.image))
+        if '正在连接' not in text:
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(2)
+
+
 class ScriptTask(BaseTask):
     def run(self, activities=None):
         if self.config.config_name != 'oas1':
@@ -120,12 +136,26 @@ class ScriptTask(BaseTask):
             state.update(status='已跳过', reason=str(error), updated_at=datetime.now().isoformat(timespec='seconds'))
             save()
             try:
+                    if actual is None:
+                        raise GameStuckError('师徒庭院身份尚未确认，不能判定角色不符')
                 self.config.notifier.push(title='师徒任务已跳过',
                                           content=f'徒弟：{apprentice_name}\n原因：{error}\n将继续执行后续任务。')
             except Exception:
                 logger.exception('师徒缺少协战通知发送失败')
         except Exception as error:
             state.update(status='出错', reason=str(error) or type(error).__name__, updated_at=datetime.now().isoformat(timespec='seconds'))
+        except (GameNotRunningError, GameStuckError, GameSessionExpiredError,
+                GamePageUnknownError) as error:
+            target = datetime.now() + timedelta(minutes=30)
+            state.update(status='已延后', reason=str(error),
+                         next_run=target.isoformat(timespec='seconds'),
+                         updated_at=datetime.now().isoformat(timespec='seconds'))
+            save()
+            logger.warning(f'师徒恢复仍未确认，延后30分钟并继续后续任务：{error}')
+            self.set_next_run('Mentorship', server=False, finish=True, target=target)
+            if activities is not None:
+                raise TaskEnd('Mentorship')
+            return
             save()
             logger.exception(error)
             raise ScriptEnd('师徒任务停止：' + str(error)) from error
@@ -154,6 +184,8 @@ class ScriptTask(BaseTask):
                 device.click_record_clear()
                 player.step('切换指定徒弟重试', 300)
                 actual = self.read_identity(player, device, recover_game=True, wait=60)
+                device.screenshot()
+                GotoMain(player.config, device)._cancel_exit_dialog()
                 if isinstance(account.character, str) and actual == account.character:
                     logger.info('徒弟切号重试前已核对目标角色，继续师徒任务')
                     return True
@@ -203,6 +235,18 @@ class ScriptTask(BaseTask):
                 box = (400, 190, 480, 525)
                 reader = RuleOcr(roi=box, area=box, mode='Full', method='Default',
                                  keyword='', name='mentorship_new_feature')
+                if not wait_for_connection(device, wait=min(wait, 45)):
+                    if not recover_game or game_relaunches >= 1:
+                        logger.warning(f'{name}: 网络连接超时，保留未确认身份')
+                        return None
+                    logger.warning(f'{name}: 连接等待超时，仅重启游戏后重新核对')
+                    device.stuck_record_clear()
+                    device.click_record_clear()
+                    AppControl.app_stop(device)
+                    AppControl.app_start(device)
+                    game_relaunches += 1
+                    LoginHandler(player.config, device)._app_handle_login()
+                    continue
                 words = ''.join(row.ocr_text for row in reader.detect_and_ocr(device.image)).replace(' ', '')
                 if all(text in words for text in ('同心队', '新功能', '点击空白处关闭')):
                     device.click(900, 600, control_name='mentorship_close_new_feature')

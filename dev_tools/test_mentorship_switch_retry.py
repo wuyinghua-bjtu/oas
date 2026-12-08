@@ -13,7 +13,8 @@ class SwitchRetryTests(unittest.TestCase):
         player = Mock()
         account = SimpleNamespace(character='TestApprentice')
         with patch('tasks.Mentorship.script_task.FindJade.switch_support_account',
-                   side_effect=results) as switch:
+                   side_effect=results) as switch, \
+                patch('tasks.Mentorship.script_task.GotoMain'):
             result = ScriptTask.switch_apprentice(task, player, device, account)
         return result, task, switch
 
@@ -43,7 +44,8 @@ class SwitchRetryTests(unittest.TestCase):
         task = SimpleNamespace(read_identity=Mock(return_value='TestApprentice'))
         account = SimpleNamespace(character='TestApprentice')
         with patch('tasks.Mentorship.script_task.FindJade.switch_support_account',
-                   side_effect=GameStuckError('Wait too long')) as switch:
+                   side_effect=GameStuckError('Wait too long')) as switch, \
+                patch('tasks.Mentorship.script_task.GotoMain'):
             self.assertTrue(ScriptTask.switch_apprentice(task, Mock(), Mock(), account))
         self.assertEqual(switch.call_count, 1)
 

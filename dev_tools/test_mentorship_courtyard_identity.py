@@ -17,6 +17,7 @@ class CourtyardIdentityTests(unittest.TestCase):
         reader = Mock()
         reader.detect_and_ocr.return_value = []
         with patch('tasks.Mentorship.script_task.AppControl.app_start') as start, \
+                patch('tasks.Mentorship.script_task.wait_for_connection', return_value=True), \
                 patch('tasks.Mentorship.script_task.dismiss_souls_reward', return_value=False), \
                 patch('tasks.Mentorship.script_task.dismiss_assistant_privacy', return_value=False), \
                 patch('tasks.Mentorship.script_task.dismiss_phone_binding', return_value=False), \
@@ -41,6 +42,7 @@ class CourtyardIdentityTests(unittest.TestCase):
         reader.detect_and_ocr.side_effect = [[], *[
             [SimpleNamespace(ocr_text=name)] for name in names]]
         with patch('tasks.Mentorship.script_task.GotoMain', return_value=navigation), \
+                patch('tasks.Mentorship.script_task.wait_for_connection', return_value=True), \
                 patch('tasks.Mentorship.script_task.dismiss_souls_reward', return_value=False), \
                 patch('tasks.Mentorship.script_task.dismiss_assistant_privacy', return_value=False), \
                 patch('tasks.Mentorship.script_task.dismiss_phone_binding', return_value=False), \
