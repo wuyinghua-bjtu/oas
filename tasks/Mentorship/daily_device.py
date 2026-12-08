@@ -15,6 +15,7 @@ from tasks.Component.GeneralRoom.general_room import GeneralRoom
 from tasks.GameUi.game_ui import GameUi
 from tasks.GameUi.page import page_main, page_team, page_shikigami_records
 from tasks.WantedQuests.script_task import ScriptTask as SoulTask
+from tasks.GotoMain.script_task import ScriptTask as GotoMain
 from .battle_pair import PairBattle
 from .buff_device import MasterBuffs
 from .guard_remaining import read_remaining
@@ -33,8 +34,11 @@ def _require(value, message):
 def apply_mentor_soul_preset(config, device):
     """Apply the verified 师徒 preset in the first group before fighting."""
     task = SoulTask(config, device)
+    device.screenshot()
+    GotoMain(config, device)._cancel_exit_dialog()
     task.ui_get_current_page()
-    _require(task.ui_goto_page(page_shikigami_records, timeout=90), '无法打开师父式神录')
+    if not task.ui_goto_page(page_shikigami_records, timeout=90):
+        raise GameStuckError('无法打开师父式神录，稍后安全重试')
     task.click_preset()
     task.click(task.C_SOU_GROUP_1)
     time.sleep(1)

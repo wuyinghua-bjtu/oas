@@ -16,6 +16,7 @@ class PresetConfirmationTests(unittest.TestCase):
         reader = Mock()
         reader.detect_and_ocr.return_value = [row]
         with patch('tasks.Mentorship.daily_device.SoulTask', return_value=task), \
+                patch('tasks.Mentorship.daily_device.GotoMain') as navigation, \
                 patch('tasks.Mentorship.daily_device.RuleOcr', return_value=reader), \
                 patch('tasks.Mentorship.daily_device.RuleImage') as image, \
                 patch('tasks.Mentorship.daily_device.SwitchSoul.preset_already_equipped', return_value=True) as equipped, \
@@ -23,5 +24,6 @@ class PresetConfirmationTests(unittest.TestCase):
             image.return_value.roi_front = (979,460,24,24)
             self.assertTrue(apply_mentor_soul_preset(Mock(), device))
         equipped.assert_called_once_with(task)
+        navigation.return_value._cancel_exit_dialog.assert_called_once()
         task.preset_already_equipped.assert_not_called()
         device.click.assert_called_once_with(991,472,control_name='mentorship_apply_preset')
