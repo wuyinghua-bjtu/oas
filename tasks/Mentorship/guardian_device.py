@@ -123,9 +123,9 @@ class GuardianDevices:
                 m.click(773, 574, control_name='mentor_guard_send')
                 return True
 
-            if not invite_guard_with_listener(self.apprentice, send, timeout=15):
+            if not invite_guard_with_listener(self.apprentice, send, timeout=45):
                 return False
-            completed = lock_guard_lineups(m, self.apprentice, self._both_confirmed, timeout=15)
+            completed = lock_guard_lineups(m, self.apprentice, self._both_confirmed, timeout=60)
             return completed
         finally:
             if not completed and not self._leave_room():

@@ -7,6 +7,7 @@ from datetime import date
 import time
 from module.atom.ocr import RuleOcr
 from module.atom.image import RuleImage
+from module.exception import GameStuckError
 from tasks.Component.SwitchSoul.switch_soul import SwitchSoul
 
 from tasks.Component.GeneralInvite.assets import GeneralInviteAssets as Invite
@@ -115,7 +116,13 @@ def run_verified_daily(config, mentor, apprentice, name, day=None, apprentice_co
     if remaining is None:
         raise RuntimeError('无法确认守护历练剩余次数')
     while remaining:
-        _require(guardian.invite_and_lock(), '守护邀请或阵容锁定未确认')
+        for attempt in range(2):
+            if guardian.invite_and_lock():
+                break
+            if attempt == 0:
+                _require(go_activity_menu(config, mentor), '守护重试前未能返回妖气探索')
+        else:
+            raise GameStuckError('守护邀请或阵容锁定未确认，已安全退房，稍后重试')
         _require(guardian.start(), '守护开战未确认')
         _require(PairBattle(mentor, apprentice).run(timeout=180, guardian=True), '守护双端结算未确认')
         after = read_remaining(mentor)
