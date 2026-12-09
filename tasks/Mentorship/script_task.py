@@ -19,12 +19,12 @@ from tasks.TripleAwakening.script_task import MANAGER, Participant
 from tasks.GroupedAwakening.session_guard import install_login_expiry_guard
 from tasks.FindJade.script_task import ScriptTask as FindJade
 from tasks.Mentorship.daily_device import run_verified_daily
-from tasks.Mentorship.apprentice_souls import NoAssistShikigami
+from tasks.Mentorship.apprentice_souls import AssistQuotaExhausted, NoAssistShikigami
 from tasks.Mentorship.navigation import leave_activity_menu
 from tasks.Mentorship.vision import detect
 from tasks.GameUi.page import page_login
 from tasks.Mentorship.battle_pair import clear_verified_statistics
-from tasks.Mentorship.ownership import acquire_apprentice, resume_apprentice
+from tasks.Mentorship.ownership import ApprenticeUnavailable, acquire_apprentice, resume_apprentice
 from tasks.Restart.login import LoginHandler
 from tasks.GotoMain.script_task import ScriptTask as GotoMain
 from tasks.Mentorship.settlement import dismiss_souls_reward, dismiss_assistant_privacy, dismiss_phone_binding, dismiss_soul_fortune
@@ -98,7 +98,17 @@ class ScriptTask(BaseTask):
                 raise RuntimeError('请填写徒弟角色名和服务器')
             state.update(apprentice=apprentice_name, server=apprentice_server)
             save()
-            apprentice_paused = acquire_apprentice('oas_leveling', self.config.config_name)
+            try:
+                apprentice_paused = acquire_apprentice('oas_leveling', self.config.config_name)
+            except ApprenticeUnavailable as error:
+                target = datetime.now() + timedelta(minutes=30)
+                state.update(status='已延后', reason=str(error),
+                             next_run=target.isoformat(timespec='seconds'),
+                             updated_at=datetime.now().isoformat(timespec='seconds'))
+                save()
+                logger.warning(f'师徒设备不可用，延后30分钟，继续后续任务：{error}')
+                self.set_next_run('Mentorship', server=False, finish=True, target=target)
+                return
             inventory = json.loads(subprocess.check_output(
                 [str(MANAGER), 'info', '-v', 'all'], creationflags=subprocess.CREATE_NO_WINDOW))
             configs, devices = [], []
@@ -152,24 +162,14 @@ class ScriptTask(BaseTask):
                     actual = self.read_identity(player, devices[index], recover_game=False)
                 if actual != expected:
                     devices[index].save_screenshot(genre='mentorship_identity_unrecognized', interval=0)
+                    if actual is None:
+                        raise GameStuckError('师徒庭院身份尚未确认，不能判定角色不符')
                     raise RuntimeError(f'角色不符：预期 {expected}，实际 {actual}')
             run_verified_daily(configs[0], devices[0], devices[1], apprentice_name,
                                apprentice_config=configs[1], apprentice_server=apprentice_server,
                                activities=activities)
             state.update(status='完成', updated_at=datetime.now().isoformat(timespec='seconds'))
             save()
-        except NoAssistShikigami as error:
-            state.update(status='已跳过', reason=str(error), updated_at=datetime.now().isoformat(timespec='seconds'))
-            save()
-            try:
-                    if actual is None:
-                        raise GameStuckError('师徒庭院身份尚未确认，不能判定角色不符')
-                self.config.notifier.push(title='师徒任务已跳过',
-                                          content=f'徒弟：{apprentice_name}\n原因：{error}\n将继续执行后续任务。')
-            except Exception:
-                logger.exception('师徒缺少协战通知发送失败')
-        except Exception as error:
-            state.update(status='出错', reason=str(error) or type(error).__name__, updated_at=datetime.now().isoformat(timespec='seconds'))
         except (GameNotRunningError, GameStuckError, GameSessionExpiredError,
                 GamePageUnknownError) as error:
             target = datetime.now() + timedelta(minutes=30)
@@ -182,6 +182,23 @@ class ScriptTask(BaseTask):
             if activities is not None:
                 raise TaskEnd('Mentorship')
             return
+        except AssistQuotaExhausted as error:
+            # In-game "assist uses exhausted" is a normal daily limit, not a
+            # broken task: record it, do not alert, keep the scheduler alive.
+            state.update(status='已跳过', reason=str(error),
+                         updated_at=datetime.now().isoformat(timespec='seconds'))
+            save()
+            logger.warning('师徒：%s；继续后续任务', error)
+        except NoAssistShikigami as error:
+            state.update(status='已跳过', reason=str(error), updated_at=datetime.now().isoformat(timespec='seconds'))
+            save()
+            try:
+                self.config.notifier.push(title='师徒任务已跳过',
+                                          content=f'徒弟：{apprentice_name}\n原因：{error}\n将继续执行后续任务。')
+            except Exception:
+                logger.exception('师徒缺少协战通知发送失败')
+        except Exception as error:
+            state.update(status='出错', reason=str(error) or type(error).__name__, updated_at=datetime.now().isoformat(timespec='seconds'))
             save()
             logger.exception(error)
             raise ScriptEnd('师徒任务停止：' + str(error)) from error
@@ -200,6 +217,8 @@ class ScriptTask(BaseTask):
     def switch_apprentice(self, player, device, account):
         for attempt in range(3):
             try:
+                device.screenshot()
+                GotoMain(player.config, device)._cancel_exit_dialog()
                 if FindJade.switch_support_account(player, account):
                     return True
             except (GameNotRunningError, GameStuckError, GameSessionExpiredError,
@@ -210,8 +229,6 @@ class ScriptTask(BaseTask):
                 device.click_record_clear()
                 player.step('切换指定徒弟重试', 300)
                 actual = self.read_identity(player, device, recover_game=True, wait=60)
-                device.screenshot()
-                GotoMain(player.config, device)._cancel_exit_dialog()
                 if isinstance(account.character, str) and actual == account.character:
                     logger.info('徒弟切号重试前已核对目标角色，继续师徒任务')
                     return True
@@ -251,16 +268,6 @@ class ScriptTask(BaseTask):
                     return None
                 time.sleep(3)
             try:
-                device.screenshot()
-                for reward_attempt in range(4):
-                    if not (dismiss_phone_binding(device) or dismiss_soul_fortune(device) or dismiss_assistant_privacy(device)
-                            or dismiss_souls_reward(device)):
-                        break
-                    time.sleep(.8)
-                    device.screenshot()
-                box = (400, 190, 480, 525)
-                reader = RuleOcr(roi=box, area=box, mode='Full', method='Default',
-                                 keyword='', name='mentorship_new_feature')
                 if not wait_for_connection(device, wait=min(wait, 45)):
                     if not recover_game or game_relaunches >= 1:
                         logger.warning(f'{name}: 网络连接超时，保留未确认身份')
@@ -273,6 +280,16 @@ class ScriptTask(BaseTask):
                     game_relaunches += 1
                     LoginHandler(player.config, device)._app_handle_login()
                     continue
+                device.screenshot()
+                for reward_attempt in range(4):
+                    if not (dismiss_phone_binding(device) or dismiss_soul_fortune(device) or dismiss_assistant_privacy(device)
+                            or dismiss_souls_reward(device)):
+                        break
+                    time.sleep(.8)
+                    device.screenshot()
+                box = (400, 190, 480, 525)
+                reader = RuleOcr(roi=box, area=box, mode='Full', method='Default',
+                                 keyword='', name='mentorship_new_feature')
                 words = ''.join(row.ocr_text for row in reader.detect_and_ocr(device.image)).replace(' ', '')
                 if all(text in words for text in ('同心队', '新功能', '点击空白处关闭')):
                     device.click(900, 600, control_name='mentorship_close_new_feature')

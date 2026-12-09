@@ -61,6 +61,10 @@ class Script:
         self.loop_thread: Thread = None
         # 跨进程排队管理器（仅在 queue_mode=True 时初始化）
         self.instance_guard: InstanceGuard = None
+        # 心跳文件供 MainManager 看门狗判断进程是否仍在推进
+        self._heartbeat_task = ''
+        self._heartbeat_thread: Thread = None
+        self._heartbeat_stop = threading.Event()
 
     @cached_property
     def config(self) -> "Config":
@@ -369,7 +373,7 @@ class Script:
         while True:
             task = self.config.get_next()
             retry_command = self.__dict__.pop('_recovered_task_retry', None)
-            if retry_command == 'SixRealms':
+            if retry_command:
                 retry_task = next((pending for pending in self.config.pending_task
                                    if pending.command == retry_command), None)
                 if retry_task is not None:
@@ -587,23 +591,10 @@ class Script:
             # Use the bounded, non-harvest login primitive.  app_handle_login()
             # owns another restart loop, which would make this recovery path
             # unbounded when window capture remains black.
-            login = LoginHandler(config=self.config, device=self.device)
-            if command == 'SixRealms':
-                original_screenshot = login.screenshot
-                login_deadline = time.monotonic() + 180
-
-                def bounded_login_screenshot():
-                    if time.monotonic() >= login_deadline:
-                        raise GameStuckError('SixRealms recovery login exceeded 180 seconds')
-                    return original_screenshot()
-
-                login.screenshot = bounded_login_screenshot
-                try:
-                    login._app_handle_login()
-                finally:
-                    login.screenshot = original_screenshot
-            else:
-                login._app_handle_login()
+            # Bound the login for every task: LoginHandler retries session loss
+            # internally with backoff and no total limit, so an unbounded login
+            # would block the whole scheduler.
+            self._login_with_deadline(command, 180)
 
             # Login markers already require visible frames, but take one fresh
             # sample as an explicit postcondition before retrying the task.
@@ -624,10 +615,93 @@ class Script:
             f'Game restart recovered `{command}`; retry with a new task instance')
         return True
 
-    def _report_final_failure(self, command, error, reason='recovery_exhausted'):
+    def _login_with_deadline(self, command: str, timeout: int = 180):
+        """Run the non-harvest login with a hard wall-clock bound."""
+        from tasks.Restart.login import LoginHandler
+
+        login = LoginHandler(config=self.config, device=self.device)
+        original_screenshot = login.screenshot
+        deadline = time.monotonic() + timeout
+
+        def bounded_login_screenshot():
+            if time.monotonic() >= deadline:
+                raise GameStuckError(f'{command} login exceeded {timeout} seconds')
+            return original_screenshot()
+
+        login.screenshot = bounded_login_screenshot
+        try:
+            login._app_handle_login()
+        finally:
+            login.screenshot = original_screenshot
+
+    def _report_final_failure(self, command, error, reason='recovery_exhausted',
+                              retry_at=None, disposition=''):
         from module.handler.failure_report import report_script_failure
         self._final_failure_reported = True
-        return report_script_failure(self, command, error, reason=reason)
+        return report_script_failure(self, command, error, reason=reason,
+                                     retry_at=retry_at, disposition=disposition)
+
+    def _next_failure_run(self, command, minimum_minutes=0):
+        """Next run for this task only: its own failure interval, never the server reset."""
+        delay = None
+        if command == 'SixRealms':
+            delay = timedelta(minutes=5)
+        else:
+            try:
+                key = convert_to_underscore(command)
+                scheduler = getattr(getattr(self.config.model, key, None), 'scheduler', None)
+                interval = getattr(scheduler, 'failure_interval', None)
+                if isinstance(interval, str):
+                    interval = timedelta(interval)
+                if isinstance(interval, timedelta):
+                    delay = interval
+            except Exception:
+                delay = None
+        if delay is None:
+            delay = timedelta(minutes=30)
+        if minimum_minutes and delay < timedelta(minutes=minimum_minutes):
+            delay = timedelta(minutes=minimum_minutes)
+        return (datetime.now() + delay).replace(microsecond=0)
+
+    def _defer_failed_task(self, command, error, *, reason='recovery_exhausted',
+                           minimum_minutes=0, disposition=None):
+        """Report, postpone only this task, and keep the scheduler alive.
+
+        A failed task must never stop the other tasks. Progress files stay
+        intact; a game restart is attempted before this point where applicable.
+        """
+        target = self._next_failure_run(command, minimum_minutes)
+        if disposition is None:
+            disposition = ('本轮已跳过，' + target.strftime('%m-%d %H:%M') +
+                           ' 再试；其他任务继续运行')
+        try:
+            self._report_final_failure(command, error, reason=reason,
+                                       retry_at=target, disposition=disposition)
+        except Exception as report_error:
+            logger.warning('Failure report failed: %s', type(report_error).__name__)
+        try:
+            self.config.task_delay(task=command, server=False, target=target)
+        except Exception as delay_error:
+            logger.warning('Could not postpone `%s`: %s', command, type(delay_error).__name__)
+        if command == 'SixRealms':
+            try:
+                progress_path = Path('log/six_realms') / f'{self.config_name}.json'
+                if progress_path.exists():
+                    progress = json.loads(progress_path.read_text(encoding='utf-8'))
+                    progress['retry_at'] = str(target)
+                    temporary_path = progress_path.with_suffix('.tmp')
+                    temporary_path.write_text(json.dumps(progress, ensure_ascii=False), encoding='utf-8')
+                    temporary_path.replace(progress_path)
+            except Exception as progress_error:
+                logger.warning('Could not record SixRealms retry_at: %s', type(progress_error).__name__)
+        self.__dict__.pop('_recovered_task_retry', None)
+        self.__dict__.setdefault('_task_failures', {}).pop(command, None)
+        self.__dict__.setdefault('_failure_images', {}).pop(command, None)
+        self.__dict__.setdefault('failure_record', {})[command] = 0
+        self._final_failure_reported = False
+        logger.warning('Task `%s` skipped after %s; next run %s; scheduler continues',
+                       command, reason, target)
+        return True
 
     def _handle_recoverable_failure(self, command, error, wait_seconds=10):
         """Two restart attempts, then hand off. Login recovery is NOT task success.
@@ -649,27 +723,8 @@ class Script:
                 history = self.__dict__.setdefault('_failure_images', {}).setdefault(command, deque(maxlen=3))
                 history.append(image.copy())
         if record['attempts'] >= 3 or not self.config.script.error.handle_error:
-            if command == 'SixRealms' and self.config.script.error.handle_error:
-                self._report_final_failure(command, error)
-                target = datetime.now().replace(microsecond=0) + timedelta(minutes=5)
-                progress_path = Path('log/six_realms') / f'{self.config_name}.json'
-                if progress_path.exists():
-                    progress = json.loads(progress_path.read_text(encoding='utf-8'))
-                    progress['retry_at'] = str(target)
-                    temporary_path = progress_path.with_suffix('.tmp')
-                    temporary_path.write_text(json.dumps(progress, ensure_ascii=False), encoding='utf-8')
-                    temporary_path.replace(progress_path)
-                self.config.task_delay(task=command, server=False,
-                                       target=target)
-                self.__dict__.pop('_recovered_task_retry', None)
-                self.__dict__.setdefault('_task_failures', {}).pop(command, None)
-                self.__dict__.setdefault('_failure_images', {}).pop(command, None)
-                self.failure_record[command] = 0
-                logger.warning('SixRealms recovery budget exhausted; retry in five minutes without stopping scheduler')
-                return True
-            self._report_final_failure(command, error)
-            self._script_end_requested = True
-            return False
+            # Never stop the scheduler: isolate this task and keep the rest safe.
+            return self._defer_failed_task(command, error, reason='recovery_exhausted')
         try:
             self.exception_handler(e=error, command=command)
         except Exception as diagnosis_error:
@@ -677,7 +732,7 @@ class Script:
         recovered = self._restart_game_after_failure(command, wait_seconds=wait_seconds)
         record['recoveries'].append({'kind': 'game_restart', 'attempt': record['attempts'],
                                      'recovered': bool(recovered)})
-        if recovered and command == 'SixRealms':
+        if recovered and command in ('FindJade', 'SixRealms'):
             self._recovered_task_retry = command
         # A successful relogin must not reset failure_record in loop().
         return False
@@ -739,11 +794,13 @@ class Script:
             except GameSessionExpiredError as e:
                 logger.warning(e)
                 logger.info(f'Relogin before retrying interrupted task `{command}`')
-                from tasks.Restart.login import LoginHandler
                 self.device.stuck_record_clear()
                 self.device.click_record_clear()
-                # Keep real login failures inside the normal exception boundary.
-                LoginHandler(config=self.config, device=self.device).app_handle_login()
+                try:
+                    self._login_with_deadline(command, 180)
+                except Exception as login_error:
+                    logger.exception(login_error)
+                    return self._defer_failed_task(command, login_error, reason='relogin_failed')
                 # GotoMain is an idle helper, not a configurable scheduled task.
                 if command != 'GotoMain':
                     self.config.task_call(command, force_call=False)
@@ -754,9 +811,10 @@ class Script:
             logger.info(f'Script requested a bounded stop: {e}')
             stop_error = e.__cause__ or e.__context__
             if stop_error is not None and not isinstance(stop_error, (TaskEnd, ScriptEnd)):
-                self._report_final_failure(command, stop_error, reason='task_stopped')
-            self._script_end_requested = True
-            return True
+                return self._defer_failed_task(command, stop_error, reason='task_stopped')
+            # Deliberate stop of one task: keep the scheduler and other tasks alive.
+            return self._defer_failed_task(command, e, reason='task_stopped',
+                                           minimum_minutes=30)
         except TaskEnd:
             return True
         except GameNotRunningError as e:
@@ -767,12 +825,44 @@ class Script:
             return self._handle_recoverable_failure(command, e)
         except (ScriptError, RequestHumanTakeover) as e:
             logger.critical(e)
-            self._report_final_failure(command, e, reason='protected_stop')
-            exit(1)
+            return self._defer_failed_task(command, e, reason='protected_stop',
+                                           minimum_minutes=30)
         except Exception as e:
             logger.exception(e)
-            self._report_final_failure(command, e, reason='code_exception')
-            exit(1)
+            # Code errors cannot be fixed by a restart. Report and isolate this
+            # task; the user fixes it from the log while other tasks keep running.
+            return self._defer_failed_task(command, e, reason='code_exception',
+                                           minimum_minutes=30)
+
+    def _heartbeat_path(self) -> Path:
+        return Path('log') / 'heartbeat' / (self.config_name + '.json')
+
+    def _start_heartbeat(self):
+        """Write a small liveness file so MainManager can restart a wedged worker."""
+        thread = self.__dict__.get('_heartbeat_thread')
+        if thread is not None and thread.is_alive():
+            return
+        stop = self.__dict__.setdefault('_heartbeat_stop', threading.Event())
+
+        def beat():
+            while not stop.wait(30):
+                self._write_heartbeat()
+
+        self._heartbeat_thread = Thread(target=beat, name='Script_heartbeat', daemon=True)
+        self._heartbeat_thread.start()
+        self._write_heartbeat()
+
+    def _write_heartbeat(self):
+        path = self._heartbeat_path()
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            payload = {'task': self.__dict__.get('_heartbeat_task', ''), 'pid': os.getpid(),
+                       'updated_at': datetime.now().isoformat(timespec='seconds')}
+            temporary = path.with_name(path.name + '.tmp')
+            temporary.write_text(json.dumps(payload, ensure_ascii=False), encoding='utf-8')
+            temporary.replace(path)
+        except Exception as heartbeat_error:
+            logger.warning('Heartbeat write failed: %s', type(heartbeat_error).__name__)
 
     def loop(self):
         """
@@ -783,7 +873,8 @@ class Script:
             logger.set_file_logger(self.config_name, do_cleanup=True)
         start_day = date.today()
         logger.info(f'Start scheduler loop: {self.config_name}')
-        if self.config.model.running_task == 'SixRealms':
+        self._start_heartbeat()
+        if self.config.model.running_task in ('FindJade', 'SixRealms'):
             self._recovered_task_retry = self.config.model.running_task
         self.config.model.running_task = ''
 
@@ -845,7 +936,13 @@ class Script:
                 self.device.click_record_clear()
             logger.hr(task, level=0)
             self.config.model.running_task = task
-            success = self.run(inflection.camelize(task))
+            self._heartbeat_task = task
+            self._write_heartbeat()
+            try:
+                success = self.run(inflection.camelize(task))
+            finally:
+                self._heartbeat_task = ''
+                self._write_heartbeat()
             self.config.model.running_task = ''
             logger.info(f'Scheduler: End task `{task}`')
             self.is_first_task = False
@@ -865,13 +962,11 @@ class Script:
                                 "Please read the help text of the options.")
                 logger.critical("Possible reason #2: There is a problem with this task. "
                                 "Please contact developers or try to fix it yourself.")
-                logger.critical('Request human takeover')
-                # 添加失败三次的推送通知
-                self._report_final_failure(task, RuntimeError('Task failed three times'), reason='scheduler_exhausted')
-                # 关闭模拟器
-                if self.config.script.error.error_repeated:
-                    logger.critical('Emulator shutdown is disabled; leaving the emulator running')
-                exit(1)
+                # Backstop: isolate this task instead of stopping the scheduler.
+                self._defer_failed_task(task, RuntimeError('Task failed three times'),
+                                        reason='scheduler_exhausted', minimum_minutes=30)
+                del_cached_property(self, 'config')
+                continue
 
             if success:
                 self.__dict__.get('_task_failures', {}).pop(task, None)

@@ -5,8 +5,32 @@
 import sys, os
 import signal
 import multiprocessing
-from asyncio import QueueEmpty, CancelledError, sleep
+from asyncio import QueueEmpty, CancelledError, Lock, sleep
+from datetime import datetime
 from enum import Enum
+from pathlib import Path
+
+HEARTBEAT_STALL_SECONDS = 1200
+
+
+def stalled_task(heartbeat, now, stall_seconds=HEARTBEAT_STALL_SECONDS):
+    """Return the task name when a worker heartbeat is stale, else ''.
+
+    An empty task means the worker is idle-waiting on the scheduler, which is
+    healthy and must never be restarted by the watchdog.
+    """
+    if not isinstance(heartbeat, dict):
+        return ''
+    task = str(heartbeat.get('task') or '')
+    if not task:
+        return ''
+    try:
+        updated = datetime.fromisoformat(str(heartbeat.get('updated_at')))
+    except (TypeError, ValueError):
+        return ''
+    if (now - updated).total_seconds() < stall_seconds:
+        return ''
+    return task
 
 from module.logger import logger
 from module.server.config_manager import ConfigManager
@@ -31,15 +55,31 @@ class ScriptProcess(ScriptWSManager):
         self.state_queue = multiprocessing.Queue()
         self.state: ScriptState = ScriptState.INACTIVE
         self._process = None
+        self._lifecycle_lock = Lock()
 
     async def start(self):
+        async with self._lifecycle_lock:
+            await self._start_locked()
+
+    async def _start_locked(self):
+        if self._process and self._process.is_alive():
+            logger.info(f'Script {self.config_name} is already running; keep the current worker')
+            return
+        # A fresh worker must not inherit a stale heartbeat from the old one.
+        try:
+            (Path('log') / 'heartbeat' / (self.config_name + '.json')).unlink()
+        except OSError:
+            pass
+        self.log_pipe_out.close()
+        self.log_pipe_in.close()
+        self.state_queue.close()
+        self.state_queue.cancel_join_thread()
+        self.log_pipe_out, self.log_pipe_in = multiprocessing.Pipe(False)
+        self.state_queue = multiprocessing.Queue()
         self.state = ScriptState.RUNNING
         await self.broadcast_state({"state": self.state})
         if self._process:
             logger.warning(f'Script {self.config_name} is initialized')
-        if self._process and self._process.is_alive():
-            logger.warning(f'Script {self.config_name} is already running and first stop it')
-            self.stop()
         self._process = multiprocessing.Process(target=func,
                                                 args=(self.config_name, self.state_queue, self.log_pipe_in,),
                                                 name=self.config_name,
@@ -48,6 +88,10 @@ class ScriptProcess(ScriptWSManager):
         self._process.start()
 
     async def stop(self):
+        async with self._lifecycle_lock:
+            await self._stop_locked()
+
+    async def _stop_locked(self):
         self.state = ScriptState.INACTIVE
         await self.broadcast_state({"state": self.state})
         if self._process is None:
@@ -95,9 +139,6 @@ class ScriptProcess(ScriptWSManager):
     async def coroutine_broadcast_log(self):
         try:
             while 1:
-                if self.state == ScriptState.INACTIVE:
-                    await sleep(1)
-                    continue
                 await sleep(0.05)
                 try:
                     if not self.log_pipe_out.poll():

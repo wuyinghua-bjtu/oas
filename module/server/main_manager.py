@@ -6,12 +6,16 @@ import asyncio
 import sys
 import os
 import signal
+import json
 from asyncio.tasks import Task
+from datetime import datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
 from threading import Thread
 
 from module.logger import logger
 from module.config.config import Config
-from module.server.script_process import ScriptProcess, ScriptState
+from module.server.script_process import ScriptProcess, ScriptState, stalled_task
 from module.server.config_manager import ConfigManager
 
 
@@ -81,6 +85,7 @@ class MainManager(ConfigManager):
                     await script_p.stop()
                 logger.info('Kill push data thread')
                 sys.exit(0)
+            await self.restart_stalled_workers()
             # logger.info(asyncio.all_tasks())
             for name, script_p in self.script_process.items():
                 # 遍历所有的
@@ -98,6 +103,49 @@ class MainManager(ConfigManager):
                 if coroutine_log_name not in tasks:
                     tasks[coroutine_log_name] = asyncio.create_task(script_p.coroutine_broadcast_log(),
                                                                     name=coroutine_log_name)
+
+    WATCHDOG_RESTART_COOLDOWN = timedelta(minutes=10)
+
+    async def restart_stalled_workers(self):
+        """Restart only a script worker whose task heartbeat is stale.
+
+        The emulator and the game are never touched here: task progress files
+        persist and the fresh worker resumes the scheduler from them.
+        """
+        now = datetime.now()
+        for name, script_p in self.script_process.items():
+            if script_p.state == ScriptState.INACTIVE:
+                continue
+            process = getattr(script_p, '_process', None)
+            if process is None or not process.is_alive():
+                continue
+            path = Path('log') / 'heartbeat' / (name + '.json')
+            try:
+                heartbeat = json.loads(path.read_text(encoding='utf-8'))
+            except (OSError, ValueError):
+                continue
+            task = stalled_task(heartbeat, now)
+            if not task:
+                continue
+            last_restart = getattr(script_p, '_watchdog_restart_at', None)
+            if last_restart is not None and now - last_restart < self.WATCHDOG_RESTART_COOLDOWN:
+                continue
+            script_p._watchdog_restart_at = now
+            logger.critical('Script %s task %s heartbeat is stale; restart the worker only '
+                            '(game stays running)', name, task)
+            try:
+                from module.handler.failure_report import report_script_failure
+                report_script_failure(SimpleNamespace(config_name=name), task,
+                                      TimeoutError(task + ' task made no progress'),
+                                      reason='watchdog_restart',
+                                      disposition='脚本卡住无进展，已重启脚本进程；游戏和进度未重置')
+            except Exception as report_error:
+                logger.warning('Watchdog report failed: %s', type(report_error).__name__)
+            try:
+                await script_p.stop()
+                await script_p.start()
+            except Exception as restart_error:
+                logger.exception(restart_error)
 
     async def restart_processes(self, script_instances: list[str]):
         for instance in script_instances:

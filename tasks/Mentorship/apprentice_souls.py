@@ -18,6 +18,7 @@ from tasks.GameUi.page import page_main, page_soul_zones
 from tasks.Orochi.script_task import ScriptTask as BaseOrochiTask
 from tasks.Component.GeneralBattle.config_general_battle import GeneralBattleConfig
 from tasks.GotoMain.script_task import ScriptTask as GotoMain
+from tasks.GlobalGame.assets import GlobalGameAssets
 from .vision import detect
 from .settlement import dismiss_souls_reward, dismiss_assistant_privacy, dismiss_soul_fortune
 
@@ -63,6 +64,10 @@ class OrochiTask(BaseOrochiTask):
 
 class NoAssistShikigami(Exception):
     """The apprentice has no assist shikigami available for souls."""
+
+
+class AssistQuotaExhausted(RuntimeError):
+    """The apprentice's assist uses are used up; a normal daily outcome."""
 
 
 def _assist_card(image, allowed_limits=(15,), allow_multiple=False):
@@ -113,6 +118,16 @@ def _assist_win_eligible(record):
     return not record.get('require_assist') or record.get('battle_assist_verified') is True
 
 
+def _confirm_opened_assist(device, record, path):
+    state, _ = _assist_card(device.image)
+    if state != 'deployed':
+        return False
+    record['battle_assist_verified'] = True
+    _save(path, record)
+    logger.info('徒弟打开卡片后已确认协战上阵')
+    return True
+
+
 def _assist_in_lineup(image):
     state, _ = _assist_card(image)
     return True if state == 'deployed' else False if state in ('available', 'exhausted') else None
@@ -130,10 +145,13 @@ def _open_assist_cards(task, device):
     if len(matches) > 1 or (not matches and '点击式神区域进行配置' not in footer):
         return False
     for attempt in range(3):
-        device.click(640, 430, control_name='mentorship_open_lineup_center')
+        device.click(640, 550, control_name='mentorship_open_lineup_center')
         time.sleep(2)
         device.screenshot()
         if not task.I_PREPARE_HIGHLIGHT.match(device.image):
+            if _leave_soul_equipment(device):
+                time.sleep(.8)
+                device.screenshot()
             return False
         state, _ = _assist_card(device.image)
         if state is not None:
@@ -147,16 +165,34 @@ def _open_assist_cards(task, device):
     return False
 
 
+def _leave_soul_equipment(device):
+    box = (400, 400, 650, 320)
+    reader = RuleOcr(roi=box, area=box, mode='Full', method='Default',
+                     keyword='', name='mentorship_soul_equipment')
+    words = ''.join(''.join(row.ocr_text.split())
+                    for row in reader.detect_and_ocr(device.image))
+    if not all(label in words for label in ('属性加成', '御魂搭配', '御魂方案')):
+        return False
+    button = GlobalGameAssets.I_UI_BACK_YELLOW
+    if not button.match(device.image):
+        return False
+    device.click(*button.coord(), control_name='mentorship_leave_soul_equipment')
+    return True
+
+
 def _leave_preparation(task, device):
     """Leave without starting and positively confirm the soul selection page."""
     deadline = time.monotonic() + 45
     last_click = 0
+    device.stuck_record_clear()
     while time.monotonic() < deadline:
         device.screenshot()
         if detect(device.image, 'orochi_selected_one') and task.I_OROCHI_FIRE.match(device.image):
             return True
         if time.monotonic() - last_click >= 1.5:
-            if task.I_FALSE.match(device.image):
+            if _leave_soul_equipment(device):
+                last_click = time.monotonic()
+            elif task.I_FALSE.match(device.image):
                 device.click(*task.I_FALSE.coord(), control_name='mentorship_assist_exit_result')
                 last_click = time.monotonic()
             elif task.I_EXIT_ENSURE.match(device.image):
@@ -230,6 +266,25 @@ def _return_to_souls_one(task, device):
     return False
 
 
+def _start_souls_preparation(task, device):
+    device.click(*task.I_OROCHI_FIRE.coord(), control_name='mentorship_souls_start')
+    deadline = time.monotonic() + 15
+    start_attempts = 1
+    next_start = time.monotonic() + 3
+    while time.monotonic() < deadline:
+        device.screenshot()
+        if not task.I_OROCHI_FIRE.match(device.image):
+            return
+        if (start_attempts < 3 and time.monotonic() >= next_start
+                and detect(device.image, 'orochi_selected_one')
+                and not task.I_PREPARE_HIGHLIGHT.match(device.image)):
+            device.click(*task.I_OROCHI_FIRE.coord(), control_name='mentorship_souls_start_retry')
+            start_attempts += 1
+            next_start = time.monotonic() + 3
+        time.sleep(.2)
+    raise RuntimeError('御魂战斗未确认开始，进度标记为待核对')
+
+
 def run_apprentice_souls(config, device, rounds=15, day=None, character=local_text('LOCAL_SUPPORT_004'), server='砂狐乐园'):
     if config.config_name != 'oas_leveling' or rounds != 15:
         raise ValueError('徒弟御魂配置不匹配')
@@ -246,7 +301,7 @@ def run_apprentice_souls(config, device, rounds=15, day=None, character=local_te
         _save(path, old)
     record = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {
         'date': day.isoformat(), 'character': character, 'server': server,
-        'confirmed_wins': 0, 'pending': False,
+        'confirmed_wins': 0, 'pending': False, 'require_assist': True,
     }
     wins = record.get('confirmed_wins')
     if (record.get('date') != day.isoformat() or record.get('character') != character
@@ -256,16 +311,20 @@ def run_apprentice_souls(config, device, rounds=15, day=None, character=local_te
     unresolved = record.get('unresolved_battles', 0)
     if type(unresolved) is not int or not 0 <= unresolved <= rounds:
         raise RuntimeError(f'御魂进度记录不合法，请先核对 {path}')
-    if record.get('preparing', False):
-        raise RuntimeError(f'御魂准备阶段曾中断，请核对现场后恢复 {path}')
     if wins == rounds:
         return wins
 
     task = OrochiTask(config, device)
+    if record.get('preparing', False):
+        if record['pending'] or not _leave_preparation(task, device):
+            raise RuntimeError(f'御魂准备阶段曾中断，未确认安全退出，保留进度 {path}')
+        record.update(preparing=False, battle_assist_verified=False)
+        _save(path, record)
     if not task.ui_goto_page(page_soul_zones, timeout=35):
         raise RuntimeError('徒弟无法打开御魂入口')
     if not task.orochi_enter() or not task.check_layer('壹层'):
         raise RuntimeError('徒弟无法选择御魂壹层')
+    record.setdefault('require_assist', True)
     if record['pending']:
         device.screenshot()
         if not (detect(device.image, 'orochi_selected_one') and task.I_OROCHI_FIRE.match(device.image)):
@@ -300,17 +359,9 @@ def run_apprentice_souls(config, device, rounds=15, day=None, character=local_te
         record['preparing'] = True
         record['battle_assist_verified'] = False
         _save(path, record)
-        device.click(*task.I_OROCHI_FIRE.coord(), control_name='mentorship_souls_start')
-        deadline = time.monotonic() + 15
-        while time.monotonic() < deadline:
-            device.screenshot()
-            if not task.I_OROCHI_FIRE.match(device.image):
-                break
-            time.sleep(.2)
-        else:
-            raise RuntimeError('御魂战斗未确认开始，进度标记为待核对')
+        _start_souls_preparation(task, device)
         if not assist_verified and not assist_exhausted:
-            deadline = time.monotonic() + 25
+            deadline = time.monotonic() + 90
             exhausted_frames = 0
             drag_attempts = 0
             next_drag = 0.0
@@ -333,6 +384,9 @@ def run_apprentice_souls(config, device, rounds=15, day=None, character=local_te
                     if assist_state is None and not opened_cards:
                         opened_cards = _open_assist_cards(task, device)
                         if opened_cards:
+                            if _confirm_opened_assist(device, record, path):
+                                assist_verified = True
+                                break
                             time.sleep(.8)
                             continue
                     if assist_state == 'available' and drag_attempts < 2 and time.monotonic() >= next_drag:
@@ -353,7 +407,7 @@ def run_apprentice_souls(config, device, rounds=15, day=None, character=local_te
                                 raise RuntimeError('协战次数用完，无法安全退出准备页')
                             record.update(preparing=False, pending=False)
                             _save(path, record)
-                            raise RuntimeError('协战次数已用完，不进行无协战战斗，不计入15场')
+                            raise AssistQuotaExhausted('徒弟协战次数已用完，御魂15场本轮不再进行')
                         logger.warning('徒弟协战式神次数已用完，改为无协战继续御魂')
                         assist_exhausted = True
                         break
