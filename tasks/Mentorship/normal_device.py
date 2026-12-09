@@ -72,11 +72,7 @@ class NormalDevices:
                         failures.append(label)
                         continue
                     frame = device.image
-                if Invite.I_GI_IN_ROOM.match(frame):
-                    if not leave_team_room(device):
-                        failures.append(label)
-                elif not (Game.I_CHECK_MAIN.match(frame) or Game.I_CHECK_TEAM.match(frame)
-                          or detect(frame, 'guard_entry')):
+                if not leave_team_room(device, returned=lambda image: detect(image, 'guard_entry')):
                     failures.append(label)
             except Exception:
                 failures.append(label)

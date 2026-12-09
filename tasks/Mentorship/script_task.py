@@ -30,6 +30,32 @@ from tasks.GotoMain.script_task import ScriptTask as GotoMain
 from tasks.Mentorship.settlement import dismiss_souls_reward, dismiss_assistant_privacy, dismiss_phone_binding, dismiss_soul_fortune
 
 
+def mentorship_courtyard_visible(image, navigation):
+    if navigation._main_menu_visible():
+        return True
+    shape = getattr(image, 'shape', None)
+    if not isinstance(shape, tuple) or shape[:2] != (720, 1280):
+        return False
+    profile_box = (0, 0, 340, 110)
+    profile = RuleOcr(roi=profile_box, area=profile_box, mode='Full', method='Default',
+                      keyword='', name='mentorship_collapsed_profile').detect_and_ocr(image)
+    levels = [row for row in profile if row.ocr_text.strip().isdigit()
+              and 1 <= int(row.ocr_text.strip()) <= 60
+              and 0 <= sum(float(point[0]) for point in row.box) / len(row.box) <= 60
+              and 15 <= sum(float(point[1]) for point in row.box) / len(row.box) <= 65]
+    names = [row for row in profile if 2 <= len(''.join(row.ocr_text.split())) <= 12
+             and not row.ocr_text.strip().isdigit()
+             and 125 <= sum(float(point[0]) for point in row.box) / len(row.box) <= 245
+             and 25 <= sum(float(point[1]) for point in row.box) / len(row.box) <= 57]
+    if len(levels) != 1 or len(names) != 1:
+        return False
+    lantern_box = (650, 110, 630, 320)
+    lanterns = RuleOcr(roi=lantern_box, area=lantern_box, mode='Full', method='Default',
+                       keyword='', name='mentorship_courtyard_lanterns').detect_and_ocr(image)
+    labels = {''.join(row.ocr_text.split()) for row in lanterns}
+    return {'探索', '召唤'} <= labels
+
+
 def wait_for_connection(device, wait=45):
     box = (350, 230, 580, 260)
     reader = RuleOcr(roi=box, area=box, mode='Full', method='Default',
@@ -256,12 +282,15 @@ class ScriptTask(BaseTask):
                     logger.warning(f'{name}: 游戏停在登录页，交给切号处理')
                     return None
                 navigation = GotoMain(player.config, device)
-                try:
-                    navigation.run()
-                except TaskEnd:
-                    pass
+                shape = getattr(device.image, 'shape', None)
+                if not (isinstance(shape, tuple) and shape[:2] == (720, 1280)
+                        and mentorship_courtyard_visible(device.image, navigation)):
+                    try:
+                        navigation.run()
+                    except TaskEnd:
+                        pass
                 device.screenshot()
-                if not navigation._main_menu_visible():
+                if not mentorship_courtyard_visible(device.image, navigation):
                     logger.warning(f'{name}: 未确认庭院，不读取角色名')
                     return None
                 reader = RuleOcr(roi=(110, 20, 225, 45), area=(110, 20, 225, 45),
@@ -271,7 +300,7 @@ class ScriptTask(BaseTask):
                 deadline = time.monotonic() + min(wait, 30)
                 while time.monotonic() < deadline:
                     player.screenshot()
-                    if not navigation._main_menu_visible():
+                    if not mentorship_courtyard_visible(device.image, navigation):
                         previous = None
                         time.sleep(.4)
                         continue

@@ -300,7 +300,7 @@ class LoginAccount(BaseTask, SwitchAccountAssets):
                     return False
                 self.screenshot()
                 if self.appear(self.I_SA_ACCOUNT_DROP_DOWN_CLOSED):
-                    if accountInfo.is_account_alias(self.O_SA_ACCOUNT_ACCOUNT_SELECTED.ocr_single(self.device.image).strip()):
+                    if self.selected_account_matches(accountInfo):
                         return True
                     self.ui_click_until_disappear(self.I_SA_ACCOUNT_DROP_DOWN_CLOSED,
                                                   interval=1.5)
@@ -315,6 +315,18 @@ class LoginAccount(BaseTask, SwitchAccountAssets):
                     if not accountInfo.is_account_alias(ocr_account):
                         continue
                     # if accountInfo.account in [ocrResItem.ocr_text for ocrResItem in ocrRes]:
+    def selected_account_matches(self, accountInfo):
+        for frame in range(2):
+            self.screenshot()
+            if not self.appear(self.I_SA_ACCOUNT_DROP_DOWN_CLOSED):
+                return False
+            selected = self.O_SA_ACCOUNT_ACCOUNT_SELECTED.ocr_single(self.device.image).strip()
+            if not accountInfo.is_account_alias(selected):
+                return False
+            if frame == 0:
+                time.sleep(.5)
+        return True
+
                     #     index = [ocrResItem.ocr_text for ocrResItem in ocrRes].index(accountInfo.account)
                     ocrResBoxList = [ocrResItem.box for ocrResItem in ocrRes]
                     self.O_SA_ACCOUNT_ACCOUNT_LIST.area = [
@@ -330,11 +342,21 @@ class LoginAccount(BaseTask, SwitchAccountAssets):
                         time.sleep(.5)
                         scroll_target=True
                         break
-                    time.sleep(1)
-                    self.click(self.O_SA_ACCOUNT_ACCOUNT_LIST)
+                    if selection_attempts >= 3:
+                        logger.warning('Saved account selection failed verification after three clicks')
+                        return False
+                    points = ocrResBoxList[index]
+                    target_x = int(self.O_SA_ACCOUNT_ACCOUNT_LIST.roi[0]
+                                   + sum(float(point[0]) for point in points) / len(points))
+                    target_y = int(self.O_SA_ACCOUNT_ACCOUNT_LIST.roi[1]
+                                   + sum(float(point[1]) for point in points) / len(points))
+                    self.device.click(target_x, target_y, control_name='saved_account_row')
+                    selection_attempts += 1
                     logger.info("account [ %s ] found", accountInfo.account)
-                    if self.wait_until_appear(self.I_SA_ACCOUNT_DROP_DOWN_CLOSED,wait_time=3):
+                    if (self.wait_until_appear(self.I_SA_ACCOUNT_DROP_DOWN_CLOSED,wait_time=3)
+                            and self.selected_account_matches(accountInfo)):
                         return True
+        selection_attempts = 0
                     scroll_target=True
                     break
 
