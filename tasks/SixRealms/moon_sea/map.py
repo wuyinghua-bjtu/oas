@@ -11,7 +11,7 @@ from tasks.base_task import BaseTask
 from tasks.SixRealms.moon_sea.skills import MoonSeaSkills
 from tasks.SixRealms.assets import SixRealmsAssets
 from tasks.SixRealms.common import MoonSeaType
-from tasks.SixRealms.oas_ocr import StoneOcr
+from tasks.SixRealms.oas_ocr import StoneOcr, VerticalText
 
 
 class MoonSeaMap(MoonSeaSkills):
@@ -111,7 +111,10 @@ class MoonSeaMap(MoonSeaSkills):
             return
         isl_roi = [isl_roi[0]-40, isl_roi[1] + 70, isl_roi[2] + 40, isl_roi[3]+40]
         self.C_ISLAND_ENTER.roi_front = isl_roi
+        deadline = time.monotonic() + 35
         while 1:
+            if time.monotonic() >= deadline:
+                raise GameStuckError('六道已识别岛屿35秒内未确认进入，保留进度')
             self.screenshot()
             if self.in_active_battle():
                 self.resume_active_battle()
@@ -147,13 +150,22 @@ class MoonSeaMap(MoonSeaSkills):
                                   int(box[1] + points[:, 1].mean()),
                                   control_name='six_realms_cancel_unexpected_summon')
             return True
+        island_labels = ('战', '魔战', '蜜战', '混沌', '神秘', '宁息', '星',
+                         '鏖战之屿', '鏖战之岛', '战之屿', '混沌之屿', '混沌之岛',
+                         '神秘之屿', '神秘之岛', '宁息之屿', '宁息之岛', '星之屿', '星之岛')
+        if not any(''.join(row.ocr_text.split()) in island_labels for row in rows):
+            vertical = VerticalText(roi=box, area=box, mode='Full', method='Default',
+                                    keyword='', name='six_realms_vertical_island_fallback')
+            rows = vertical.detect_and_ocr(self.device.image)
         labels = [row for row in rows
-                  if ''.join(row.ocr_text.split()) in ('战', '魔战', '蜜战', '混沌', '神秘', '宁息', '星')]
+                  if ''.join(row.ocr_text.split()) in island_labels]
         for row in sorted(labels, key=lambda item: item.box[:, 0].mean(), reverse=True):
             center_x = box[0] + row.box[:, 0].mean()
             center_y = box[1] + row.box[:, 1].mean()
-            if 200 <= center_x <= 1120 and 250 <= center_y <= 480:
-                self.device.click(int(center_x), int(center_y + 70),
+            label_height = row.box[:, 1].max() - row.box[:, 1].min()
+            entry_y = center_y if label_height >= 60 else center_y + 70
+            if 200 <= center_x <= 1120 and 250 <= entry_y <= 550:
+                self.device.click(int(center_x), int(entry_y),
                                   control_name='six_realms_visible_island_entry')
                 return True
         return False
@@ -170,8 +182,11 @@ class MoonSeaMap(MoonSeaSkills):
             logger.warning('Store is not active')
             return False
         cnt_act = 0
+        deadline = time.monotonic() + 30
         while 1:
             self.screenshot()
+            if time.monotonic() >= deadline:
+                raise GameStuckError('六道召唤宁息30秒内未确认，保留进度')
             if self.appear(self.I_UI_CONFIRM):
                 self.ui_click_until_disappear(self.I_UI_CONFIRM, interval=2)
                 break
@@ -191,17 +206,7 @@ class MoonSeaMap(MoonSeaSkills):
         # if not isinstance(area, list):
         #     area = list(area)
         logger.info('Entry island randomly')
-        while 1:
-            self.screenshot()
-            if not self.in_main() and self.appear(self.I_BACK_EXIT):
-                break
-            if self.click(self.C_ISLAND_ENTER_4, interval=2):
-                continue
-            if self.click(self.C_ISLAND_ENTER_5, interval=2):
-                continue
-            if self.click(self.C_ISLAND_ENTER_6, interval=2):
-                continue
-        return
+        return self.enter_island(MoonSeaType.island100, (0, 0, 0, 0))
 
 
 if __name__ == '__main__':

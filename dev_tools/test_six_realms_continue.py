@@ -61,6 +61,106 @@ class ContinueTests(unittest.TestCase):
             self.assertTrue(MoonSeaMap.click_visible_island_label(task))
         task.device.click.assert_called_once_with(658, 498, control_name='six_realms_visible_island_entry')
 
+    def test_vertical_island_label_is_clicked_without_summon_button(self):
+        import numpy as np
+        from types import SimpleNamespace
+        from tasks.SixRealms.moon_sea.map import MoonSeaMap
+        task = Mock()
+        horizontal = Mock()
+        horizontal.detect_and_ocr.return_value = []
+        vertical = Mock()
+        vertical.detect_and_ocr.return_value = [
+            SimpleNamespace(ocr_text='鏖战之屿', box=np.array([[840, 150], [880, 150], [880, 330], [840, 330]])),
+            SimpleNamespace(ocr_text='召唤宁息', box=np.array([[930, 420], [990, 420], [990, 450], [930, 450]]))]
+        with patch('tasks.SixRealms.moon_sea.map.RuleOcr', return_value=horizontal), \
+                patch('tasks.SixRealms.moon_sea.map.VerticalText', return_value=vertical):
+            self.assertTrue(MoonSeaMap.click_visible_island_label(task))
+        task.device.click.assert_called_once_with(1010, 390, control_name='six_realms_visible_island_entry')
+
+    def test_summon_prompt_is_cancelled_before_vertical_island_lookup(self):
+        import numpy as np
+        from types import SimpleNamespace
+        from tasks.SixRealms.moon_sea.map import MoonSeaMap
+        task = Mock()
+        reader = Mock()
+        reader.detect_and_ocr.return_value = [
+            SimpleNamespace(ocr_text='是否消耗300万相铃召唤宁息之屿'),
+            SimpleNamespace(ocr_text='取消', box=np.array([[350, 270], [400, 270], [400, 310], [350, 310]]))]
+        with patch('tasks.SixRealms.moon_sea.map.RuleOcr', return_value=reader), \
+                patch('tasks.SixRealms.moon_sea.map.VerticalText') as vertical:
+            self.assertTrue(MoonSeaMap.click_visible_island_label(task))
+        vertical.assert_not_called()
+        task.device.click.assert_called_once_with(525, 440, control_name='six_realms_cancel_unexpected_summon')
+
+    def test_full_horizontal_island_name_does_not_require_another_ocr(self):
+        import numpy as np
+        from types import SimpleNamespace
+        from tasks.SixRealms.moon_sea.map import MoonSeaMap
+        task = Mock()
+        reader = Mock()
+        reader.detect_and_ocr.return_value = [
+            SimpleNamespace(ocr_text='星之屿', box=np.array([[495, 265], [560, 265], [560, 290], [495, 290]]))]
+        with patch('tasks.SixRealms.moon_sea.map.RuleOcr', return_value=reader), \
+                patch('tasks.SixRealms.moon_sea.map.VerticalText') as vertical:
+            self.assertTrue(MoonSeaMap.click_visible_island_label(task))
+        vertical.assert_not_called()
+        task.device.click.assert_called_once_with(677, 497, control_name='six_realms_visible_island_entry')
+
+    def test_vertical_unknown_label_does_not_trigger_purchase_or_click(self):
+        import numpy as np
+        from types import SimpleNamespace
+        from tasks.SixRealms.moon_sea.map import MoonSeaMap
+        task = Mock()
+        reader = Mock()
+        reader.detect_and_ocr.return_value = []
+        vertical = Mock()
+        vertical.detect_and_ocr.return_value = [
+            SimpleNamespace(ocr_text='召唤宁息', box=np.array([[850, 280], [900, 280], [900, 350], [850, 350]]))]
+        with patch('tasks.SixRealms.moon_sea.map.RuleOcr', return_value=reader), \
+                patch('tasks.SixRealms.moon_sea.map.VerticalText', return_value=vertical):
+            self.assertFalse(MoonSeaMap.click_visible_island_label(task))
+        task.device.click.assert_not_called()
+
+    def test_recognized_island_entry_has_local_deadline(self):
+        from tasks.SixRealms.common import MoonSeaType
+        from tasks.SixRealms.moon_sea.map import MoonSeaMap
+        task = Mock()
+        task.in_active_battle.return_value = False
+        task.island_encounter_visible.return_value = False
+        task.in_main.return_value = True
+        task.click.return_value = True
+        with patch('tasks.SixRealms.moon_sea.map.time.monotonic', side_effect=[0, 1, 36]):
+            with self.assertRaises(GameStuckError):
+                MoonSeaMap.enter_island(task, MoonSeaType.island104, (400, 300, 40, 100))
+        task.click.assert_called_once_with(task.C_ISLAND_ENTER, interval=2.5)
+
+    def test_recognized_island_entry_stops_when_encounter_is_visible(self):
+        from tasks.SixRealms.common import MoonSeaType
+        from tasks.SixRealms.moon_sea.map import MoonSeaMap
+        task = Mock()
+        task.in_active_battle.return_value = False
+        task.island_encounter_visible.return_value = True
+        MoonSeaMap.enter_island(task, MoonSeaType.island104, (400, 300, 40, 100))
+        task.click.assert_not_called()
+
+    def test_store_activation_cannot_loop_without_a_response(self):
+        from tasks.SixRealms.moon_sea.map import MoonSeaMap
+        task = Mock()
+        task.appear.return_value = False
+        task.appear_then_click.return_value = False
+        with patch('tasks.SixRealms.moon_sea.map.time.monotonic', side_effect=[0, 1, 31]):
+            with self.assertRaises(GameStuckError):
+                MoonSeaMap.activate_store(task)
+        task.appear_then_click.assert_called_once_with(task.I_M_STORE_ACTIVITY, interval=1.5)
+
+    def test_last_island_random_entry_uses_bounded_shared_route(self):
+        from tasks.SixRealms.common import MoonSeaType
+        from tasks.SixRealms.moon_sea.map import MoonSeaMap
+        task = Mock()
+        MoonSeaMap.entry_island_random(task)
+        task.enter_island.assert_called_once_with(MoonSeaType.island100, (0, 0, 0, 0))
+        task.click.assert_not_called()
+
     def test_main_loop_resumes_stranded_encounter_before_deciding(self):
         from tasks.SixRealms.common import MoonSeaType
         task = Mock()
