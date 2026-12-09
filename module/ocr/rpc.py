@@ -9,11 +9,15 @@ import time
 from typing import Any, Dict, List, Optional
 
 import numpy as np
-import zerorpc
 
 from module.exception import ScriptError
 from module.logger import logger
+# Load the OCR runtime before zerorpc/gevent. Importing gevent first makes the
+# vendored onnxruntime 1.23 fail its DLL init, so every fresh worker died at
+# startup while already-running workers kept working.
 from module.ocr.ppocr import TextSystem
+
+import zerorpc
 
 _OCR_SERVER_PROCESS: Optional[multiprocessing.Process] = None
 

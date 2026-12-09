@@ -3,6 +3,11 @@
 # github https://github.com/runhey
 
 from functools import wraps
+
+# Import the OCR runtime before zerorpc/gevent so the vendored onnxruntime
+# initialises first; the reverse order fails DLL init and kills the worker.
+from module.ocr.rpc import ensure_ocr_server_started
+
 import zerorpc
 import zmq
 import msgpack
@@ -37,7 +42,6 @@ from module.base.decorator import del_cached_property
 from module.logger import logger
 from module.exception import *
 from module.server.i18n import I18n
-from module.ocr.rpc import ensure_ocr_server_started
 
 
 
