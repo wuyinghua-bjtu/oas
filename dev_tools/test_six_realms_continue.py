@@ -8,6 +8,129 @@ from unittest.mock import patch
 
 
 class ContinueTests(unittest.TestCase):
+    def test_continue_entry_skips_soul_switch_and_generic_navigation(self):
+        task = Mock()
+        task.in_active_battle.return_value = False
+        task._defeat_retries = 0
+        task.resume_island_encounter.return_value = False
+        task.on_moon_map.return_value = False
+        task.on_trial_selection.return_value = False
+        task.appear.side_effect = lambda button: button in (task.I_MCONINUE, task.I_CHECK_MAIN)
+        from module.exception import TaskEnd
+        with self.assertRaises(TaskEnd):
+            ScriptTask.run(task)
+        task.ui_get_current_page.assert_not_called()
+        task.run_switch_soul.assert_not_called()
+        task.run_moon_sea.assert_called_once()
+
+    def test_entry_navigation_uses_exploration_then_verified_label(self):
+        from tasks.GameUi.page import page_exploration
+        from module.exception import TaskEnd
+        task = Mock()
+        task.in_active_battle.return_value = False
+        task._defeat_retries = 0
+        task.resume_island_encounter.return_value = False
+        task.on_moon_map.return_value = False
+        task.on_trial_selection.return_value = False
+        task._config.switch_soul_config.enable = False
+        task._config.switch_soul_config.enable_switch_by_name = False
+        task.appear.side_effect = lambda button: button is task.I_CHECK_MAIN
+        task.ui_goto.return_value = True
+        with self.assertRaises(TaskEnd):
+            ScriptTask.run(task)
+        task.ui_goto.assert_called_once_with(page_exploration)
+        task.enter_six_gates_by_label.assert_called_once()
+
+    def test_label_entry_includes_left_half_of_exploration_menu(self):
+        from types import SimpleNamespace
+        import numpy as np
+        task = Mock()
+        task.appear.side_effect = [False, True, True, True]
+        reader = Mock()
+        reader.detect_and_ocr.return_value = [SimpleNamespace(
+            ocr_text='六道之门', box=np.array([[450, 195], [550, 195], [550, 225], [450, 225]]))]
+        with patch('tasks.SixRealms.script_task.RuleOcr', return_value=reader) as factory, \
+                patch('tasks.SixRealms.script_task.sleep'):
+            ScriptTask.enter_six_gates_by_label(task)
+        self.assertEqual(factory.call_args.kwargs['roi'], (46, 480, 1234, 240))
+        task.device.click.assert_called_once_with(546, 690, control_name='six_realms_entry_label')
+
+    def test_unconfirmed_exploration_does_not_click_entry(self):
+        task = Mock()
+        task.in_active_battle.return_value = False
+        task._defeat_retries = 0
+        task.resume_island_encounter.return_value = False
+        task.on_moon_map.return_value = False
+        task.on_trial_selection.return_value = False
+        task._config.switch_soul_config.enable = False
+        task._config.switch_soul_config.enable_switch_by_name = False
+        task.appear.return_value = False
+        task.ui_goto.return_value = False
+        with self.assertRaises(GameStuckError):
+            ScriptTask.run(task)
+        task.enter_six_gates_by_label.assert_not_called()
+
+    def test_merged_menu_text_targets_six_gates_not_adjacent_entry(self):
+        from types import SimpleNamespace
+        import numpy as np
+        task = Mock()
+        task.appear.side_effect = [False, True, True, True]
+        reader = Mock()
+        reader.detect_and_ocr.return_value = [SimpleNamespace(
+            ocr_text='英杰试炼 六道之门 契灵之境',
+            box=np.array([[600, 195], [1200, 195], [1200, 225], [600, 225]]))]
+        with patch('tasks.SixRealms.script_task.RuleOcr', return_value=reader), \
+                patch('tasks.SixRealms.script_task.sleep'):
+            ScriptTask.enter_six_gates_by_label(task)
+        task.device.click.assert_called_once_with(946, 690, control_name='six_realms_entry_label')
+
+    def test_entry_label_outside_menu_does_not_click(self):
+        from types import SimpleNamespace
+        import numpy as np
+        task = Mock()
+        task.appear.side_effect = [False, True, False]
+        reader = Mock()
+        reader.detect_and_ocr.return_value = [SimpleNamespace(
+            ocr_text='六道之门',
+            box=np.array([[500, 20], [600, 20], [600, 40], [500, 40]]))]
+        with patch('tasks.SixRealms.script_task.RuleOcr', return_value=reader):
+            with self.assertRaises(GameStuckError):
+                ScriptTask.enter_six_gates_by_label(task)
+        task.device.click.assert_not_called()
+
+    def test_entry_waits_through_loading_then_accepts_title(self):
+        from types import SimpleNamespace
+        import numpy as np
+        task = Mock()
+        task.appear.side_effect = [False, True, False, False, False]
+        reader = Mock()
+        reader.detect_and_ocr.side_effect = [
+            [SimpleNamespace(ocr_text='六道之门',
+                             box=np.array([[450, 195], [550, 195], [550, 225], [450, 225]]))],
+            [], [SimpleNamespace(ocr_text='六道之门')]]
+        with patch('tasks.SixRealms.script_task.RuleOcr', return_value=reader), \
+                patch('tasks.SixRealms.script_task.sleep'):
+            ScriptTask.enter_six_gates_by_label(task)
+        self.assertEqual(task.screenshot.call_count, 3)
+        task.device.click.assert_called_once_with(546, 690, control_name='six_realms_entry_label')
+
+    def test_entry_loading_timeout_does_not_repeat_click(self):
+        from types import SimpleNamespace
+        import numpy as np
+        task = Mock()
+        task.appear.side_effect = [False, True, False, False, False, False, False]
+        reader = Mock()
+        reader.detect_and_ocr.side_effect = [
+            [SimpleNamespace(ocr_text='六道之门',
+                             box=np.array([[450, 195], [550, 195], [550, 225], [450, 225]]))],
+            [SimpleNamespace(ocr_text='觉醒之塔')]]
+        with patch('tasks.SixRealms.script_task.RuleOcr', return_value=reader), \
+                patch('tasks.SixRealms.script_task.clock.monotonic', side_effect=[0, 1, 31]), \
+                patch('tasks.SixRealms.script_task.sleep'):
+            with self.assertRaises(GameStuckError):
+                ScriptTask.enter_six_gates_by_label(task)
+        task.device.click.assert_called_once()
+
     def test_unknown_island_attempts_center_instead_of_first_two_loop(self):
         from tasks.SixRealms.common import MoonSeaType
         from tasks.SixRealms.moon_sea.map import MoonSeaMap

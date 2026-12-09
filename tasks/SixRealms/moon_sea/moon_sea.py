@@ -382,17 +382,16 @@ class MoonSea(MoonSeaMap, MoonSeaL101, MoonSeaL102, MoonSeaL103, MoonSeaL104, Mo
             if self.appear(self.I_STORE_EXIT):
                 self.run_l101()
                 return False
+            if self.appear(self.I_MCONINUE):
+                return self._continue()
+            if self.appear(self.I_MSTART):
+                break
             if self.on_moon_map():
                 return False
             if self.resume_island_encounter():
                 return False
-            if self.appear(self.I_MSTART):
-                break
             if self.appear_then_click(self.I_MENTER, interval=1):
                 continue
-            if self.appear(self.I_MCONINUE):
-                # 继续上一把的
-                return self._continue()
         logger.info("Ensure select ShouZu")
         while 1:
             self.screenshot()

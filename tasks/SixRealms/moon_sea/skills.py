@@ -23,6 +23,9 @@ class MoonSeaSkills(BaseTask, SixRealmsAssets):
         if image is getattr(self, '_moon_map_ocr_image', None):
             return getattr(self, '_moon_map_ocr_visible', False)
         self._moon_map_ocr_image = image
+        if self.appear(self.I_MSTART) or self.appear(self.I_MCONINUE):
+            self._moon_map_ocr_visible = False
+            return False
         box = (50, 0, 300, 90)
         reader = RuleOcr(roi=box, area=box, mode='Full', method='Default',
                          keyword='', name='six_realms_map_title')
@@ -33,6 +36,8 @@ class MoonSeaSkills(BaseTask, SixRealmsAssets):
     def in_main(self, screenshot: bool = False):
         if screenshot:
             self.screenshot()
+        if self.appear(self.I_MSTART) or self.appear(self.I_MCONINUE):
+            return False
         if self.appear(self.I_M_STORE):
             return True
         if self.appear(self.I_M_STORE_ACTIVITY):

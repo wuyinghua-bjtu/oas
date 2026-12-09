@@ -33,6 +33,29 @@ class MoonMapRecognitionTests(unittest.TestCase):
             self.assertTrue(MoonSeaSkills.in_main(task))
         self.assertEqual(reader.detect_and_ocr.call_count, 1)
 
+    def test_entry_buttons_do_not_count_as_map(self):
+        for button_name in ('I_MSTART', 'I_MCONINUE'):
+            with self.subTest(button=button_name):
+                task, reader = self.make_task()
+                entry_button = getattr(task, button_name)
+                task.appear.side_effect = lambda button: button is entry_button
+                with patch('tasks.SixRealms.moon_sea.skills.RuleOcr', return_value=reader):
+                    self.assertFalse(task.in_main())
+                    self.assertFalse(task._moon_map_title_visible())
+                reader.detect_and_ocr.assert_not_called()
+
+    def test_continue_entry_takes_priority_over_map_title(self):
+        task = Mock()
+        task.in_active_battle.return_value = False
+        task.cancel_leave_prompt.return_value = False
+        task.cancel_store_purchase_prompt.return_value = False
+        task.on_trial_selection.return_value = False
+        task.appear.side_effect = lambda button: button is task.I_MCONINUE
+        task._continue.return_value = False
+        self.assertFalse(MoonSea._start(task))
+        task._continue.assert_called_once()
+        task.on_moon_map.assert_not_called()
+
     def test_on_moon_map_does_not_require_in_main(self):
         task = MoonSea.__new__(MoonSea)
         task.in_main = Mock(return_value=False)
