@@ -368,6 +368,13 @@ class Script:
         """
         while True:
             task = self.config.get_next()
+            retry_command = self.__dict__.pop('_recovered_task_retry', None)
+            if retry_command == 'SixRealms':
+                retry_task = next((pending for pending in self.config.pending_task
+                                   if pending.command == retry_command), None)
+                if retry_task is not None:
+                    task = retry_task
+                    logger.info('Resume recovered `%s` before unrelated scheduled tasks', retry_command)
             self.config.task = task
             if self.state_queue:
                 self.state_queue.put({"schedule": self.config.get_schedule_data()})
@@ -581,7 +588,22 @@ class Script:
             # owns another restart loop, which would make this recovery path
             # unbounded when window capture remains black.
             login = LoginHandler(config=self.config, device=self.device)
-            login._app_handle_login()
+            if command == 'SixRealms':
+                original_screenshot = login.screenshot
+                login_deadline = time.monotonic() + 180
+
+                def bounded_login_screenshot():
+                    if time.monotonic() >= login_deadline:
+                        raise GameStuckError('SixRealms recovery login exceeded 180 seconds')
+                    return original_screenshot()
+
+                login.screenshot = bounded_login_screenshot
+                try:
+                    login._app_handle_login()
+                finally:
+                    login.screenshot = original_screenshot
+            else:
+                login._app_handle_login()
 
             # Login markers already require visible frames, but take one fresh
             # sample as an explicit postcondition before retrying the task.
@@ -589,6 +611,8 @@ class Script:
             if self.device.last_screenshot_black:
                 raise GameBlackScreenError(
                     'Pure-black UI capture after game restart')
+            if not self.device.app_is_running():
+                raise GameNotRunningError('Game is not foreground after restart/login')
         except Exception as restart_error:
             logger.exception(restart_error)
             logger.error(
@@ -625,6 +649,24 @@ class Script:
                 history = self.__dict__.setdefault('_failure_images', {}).setdefault(command, deque(maxlen=3))
                 history.append(image.copy())
         if record['attempts'] >= 3 or not self.config.script.error.handle_error:
+            if command == 'SixRealms' and self.config.script.error.handle_error:
+                self._report_final_failure(command, error)
+                target = datetime.now().replace(microsecond=0) + timedelta(minutes=5)
+                progress_path = Path('log/six_realms') / f'{self.config_name}.json'
+                if progress_path.exists():
+                    progress = json.loads(progress_path.read_text(encoding='utf-8'))
+                    progress['retry_at'] = str(target)
+                    temporary_path = progress_path.with_suffix('.tmp')
+                    temporary_path.write_text(json.dumps(progress, ensure_ascii=False), encoding='utf-8')
+                    temporary_path.replace(progress_path)
+                self.config.task_delay(task=command, server=False,
+                                       target=target)
+                self.__dict__.pop('_recovered_task_retry', None)
+                self.__dict__.setdefault('_task_failures', {}).pop(command, None)
+                self.__dict__.setdefault('_failure_images', {}).pop(command, None)
+                self.failure_record[command] = 0
+                logger.warning('SixRealms recovery budget exhausted; retry in five minutes without stopping scheduler')
+                return True
             self._report_final_failure(command, error)
             self._script_end_requested = True
             return False
@@ -635,6 +677,8 @@ class Script:
         recovered = self._restart_game_after_failure(command, wait_seconds=wait_seconds)
         record['recoveries'].append({'kind': 'game_restart', 'attempt': record['attempts'],
                                      'recovered': bool(recovered)})
+        if recovered and command == 'SixRealms':
+            self._recovered_task_retry = command
         # A successful relogin must not reset failure_record in loop().
         return False
 
@@ -739,6 +783,8 @@ class Script:
             logger.set_file_logger(self.config_name, do_cleanup=True)
         start_day = date.today()
         logger.info(f'Start scheduler loop: {self.config_name}')
+        if self.config.model.running_task == 'SixRealms':
+            self._recovered_task_retry = self.config.model.running_task
         self.config.model.running_task = ''
 
         # Update GUI 防呆, 读取设置并立刻显示后台模拟器到前台

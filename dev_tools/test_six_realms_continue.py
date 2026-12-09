@@ -1,0 +1,189 @@
+import unittest
+from unittest.mock import Mock
+
+from tasks.SixRealms.moon_sea.moon_sea import MoonSea
+from module.exception import GameStuckError
+from tasks.SixRealms.script_task import ScriptTask
+from unittest.mock import patch
+
+
+class ContinueTests(unittest.TestCase):
+    def test_unknown_island_attempts_center_instead_of_first_two_loop(self):
+        from tasks.SixRealms.common import MoonSeaType
+        from tasks.SixRealms.moon_sea.map import MoonSeaMap
+        task = Mock()
+        task.in_main.side_effect = [True, True, True, True, False]
+        task.in_active_battle.return_value = False
+        task.appear.return_value = True
+        task.appear_then_click.return_value = False
+        task.click.return_value = True
+        task.click_visible_island_label.return_value = False
+        with patch('tasks.SixRealms.moon_sea.map.time.sleep'):
+            MoonSeaMap.enter_island(task, MoonSeaType.island100, (0, 0, 0, 0))
+        self.assertEqual([call.args[0] for call in task.click.call_args_list],
+                         [task.C_ISLAND_ENTER_1, task.C_ISLAND_ENTER_2,
+                          task.C_ISLAND_ENTER_3, task.C_ISLAND_ENTER_4])
+
+    def test_unknown_island_retry_is_bounded(self):
+        from tasks.SixRealms.common import MoonSeaType
+        from tasks.SixRealms.moon_sea.map import MoonSeaMap
+        task = Mock()
+        task.in_main.return_value = True
+        task.in_active_battle.return_value = False
+        task.appear_then_click.return_value = False
+        task.click_visible_island_label.return_value = False
+        with patch('tasks.SixRealms.moon_sea.map.time.monotonic', side_effect=[0, 1, 36]), \
+                patch('tasks.SixRealms.moon_sea.map.time.sleep'):
+            with self.assertRaises(GameStuckError):
+                MoonSeaMap.enter_island(task, MoonSeaType.island100, (0, 0, 0, 0))
+        task.click.assert_called_once_with(task.C_ISLAND_ENTER_1, interval=2)
+
+    def test_unknown_island_stops_clicking_after_battle_starts(self):
+        from tasks.SixRealms.common import MoonSeaType
+        from tasks.SixRealms.moon_sea.map import MoonSeaMap
+        task = Mock()
+        task.in_active_battle.return_value = True
+        MoonSeaMap.enter_island(task, MoonSeaType.island100, (0, 0, 0, 0))
+        task.resume_active_battle.assert_called_once()
+        task.click.assert_not_called()
+        task.click_visible_island_label.assert_not_called()
+
+    def test_visible_center_island_label_uses_crop_offset(self):
+        import numpy as np
+        from types import SimpleNamespace
+        from tasks.SixRealms.moon_sea.map import MoonSeaMap
+        task = Mock()
+        reader = Mock()
+        reader.detect_and_ocr.return_value = [
+            SimpleNamespace(ocr_text='战', box=np.array([[495, 265], [521, 265], [521, 291], [495, 291]])),
+            SimpleNamespace(ocr_text='13回合后', box=np.array([[923, 82], [1003, 82]]))]
+        with patch('tasks.SixRealms.moon_sea.map.RuleOcr', return_value=reader):
+            self.assertTrue(MoonSeaMap.click_visible_island_label(task))
+        task.device.click.assert_called_once_with(658, 498, control_name='six_realms_visible_island_entry')
+
+    def test_main_loop_resumes_stranded_encounter_before_deciding(self):
+        from tasks.SixRealms.common import MoonSeaType
+        task = Mock()
+        task._start.return_value = False
+        task.is_l103_box.return_value = False
+        task.in_main.side_effect = [False, True]
+        task.in_active_battle.return_value = False
+        task.ui_reward_appear_click.return_value = False
+        task.resume_island_encounter.return_value = True
+        task.decide.return_value = (MoonSeaType.island106, 0, (0, 0, 0, 0))
+        task.boss_battle.return_value = True
+        MoonSea._one(task)
+        task.resume_island_encounter.assert_called_once()
+        task.decide.assert_called_once()
+        task.boss_battle.assert_called_once()
+
+    def test_main_loop_resumes_active_battle_without_island_clicks(self):
+        from tasks.SixRealms.common import MoonSeaType
+        task = Mock()
+        task._start.return_value = False
+        task.is_l103_box.return_value = False
+        task.in_main.side_effect = [False, True]
+        task.in_active_battle.return_value = True
+        task.decide.return_value = (MoonSeaType.island106, 0, (0, 0, 0, 0))
+        task.boss_battle.return_value = True
+        MoonSea._one(task)
+        task.resume_active_battle.assert_called_once()
+        task.resume_island_encounter.assert_not_called()
+
+    def test_island_name_returns_to_map_without_waiting_forever(self):
+        from tasks.SixRealms.common import MoonSeaType
+        task = Mock()
+        task.in_main.return_value = False
+        task.O_ISLAND_NAME.ocr.return_value = '月心海'
+        self.assertEqual(MoonSea.island_name(task), MoonSeaType.island100)
+        self.assertEqual(task.screenshot.call_count, 1)
+
+    def test_island_name_keeps_recognized_island(self):
+        from tasks.SixRealms.common import MoonSeaType
+        task = Mock()
+        task.in_main.return_value = True
+        task.O_ISLAND_NAME.ocr.return_value = '神秘之屿'
+        self.assertEqual(MoonSea.island_name(task), MoonSeaType.island102)
+        task.on_moon_map.assert_not_called()
+
+    def test_unknown_island_name_is_bounded(self):
+        task = Mock()
+        task.in_main.return_value = False
+        task.on_moon_map.return_value = False
+        task.O_ISLAND_NAME.ocr.return_value = ''
+        with patch('tasks.SixRealms.moon_sea.moon_sea.time.monotonic', side_effect=[0, 16]):
+            with self.assertRaises(GameStuckError):
+                MoonSea.island_name(task)
+
+    def test_trial_selection_is_resumed_without_generic_navigation(self):
+        task = Mock()
+        task.in_active_battle.return_value = False
+        task._defeat_retries = 0
+        task.resume_island_encounter.return_value = False
+        task.on_moon_map.return_value = False
+        task.on_trial_selection.return_value = True
+        task.appear.side_effect = lambda button: button is task.I_CHECK_MAIN
+        from module.exception import TaskEnd
+        with self.assertRaises(TaskEnd):
+            ScriptTask.run(task)
+        task.ui_get_current_page.assert_not_called()
+        task.run_switch_soul.assert_not_called()
+        task.run_moon_sea.assert_called_once()
+
+    def test_pending_rewards_are_cleared_before_navigation(self):
+        task = Mock()
+        task.cancel_leave_prompt.return_value = False
+        task.cancel_store_purchase_prompt.return_value = False
+        task.ui_reward_appear_click.side_effect = [True, False]
+        with patch('tasks.SixRealms.script_task.sleep'):
+            ScriptTask.dismiss_pending_rewards(task)
+        self.assertEqual(task.screenshot.call_count, 2)
+        task.ui_goto.assert_not_called()
+
+    def test_reward_cleanup_is_bounded(self):
+        task = Mock()
+        task.cancel_leave_prompt.return_value = False
+        task.cancel_store_purchase_prompt.return_value = False
+        task.ui_reward_appear_click.return_value = True
+        with patch('tasks.SixRealms.script_task.sleep'):
+            with self.assertRaises(GameStuckError):
+                ScriptTask.dismiss_pending_rewards(task)
+        self.assertEqual(task.screenshot.call_count, 10)
+
+    def test_reward_is_dismissed_before_result_is_checked(self):
+        task = Mock()
+        task.ui_reward_appear_click.side_effect = [True, False]
+        task.appear.side_effect = lambda button: button is task.I_BOSS_SHARE
+        task.wait_until_appear.return_value = True
+        self.assertTrue(MoonSea._continue(task))
+        self.assertEqual(task.screenshot.call_count, 2)
+        task.in_main.assert_not_called()
+        task.return_from_settlement.assert_called_once_with()
+
+    def test_map_resume_does_not_count_completed_run(self):
+        task = Mock()
+        task.ui_reward_appear_click.return_value = False
+        task.appear.return_value = False
+        task.in_main.return_value = True
+        self.assertFalse(MoonSea._continue(task))
+        task.ui_click.assert_not_called()
+
+    def test_missing_result_exit_is_not_counted(self):
+        task = Mock()
+        task.ui_reward_appear_click.return_value = False
+        task.appear.return_value = True
+        task.return_from_settlement.side_effect = GameStuckError('return not verified')
+        with self.assertRaises(GameStuckError):
+            MoonSea._continue(task)
+        task.ui_click.assert_not_called()
+
+    def test_finished_resume_does_not_enter_another_island(self):
+        task = Mock()
+        task._start.return_value = True
+        MoonSea._one(task)
+        task.enter_island.assert_not_called()
+        task.screenshot.assert_not_called()
+
+
+if __name__ == '__main__':
+    unittest.main()

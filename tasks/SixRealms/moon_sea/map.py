@@ -1,8 +1,11 @@
 import cv2
 import re
+import time
 import numpy as np
 from numpy import uint8, fromfile
 from module.logger import logger
+from module.exception import GameStuckError
+from module.atom.ocr import RuleOcr
 
 from tasks.base_task import BaseTask
 from tasks.SixRealms.moon_sea.skills import MoonSeaSkills
@@ -81,36 +84,79 @@ class MoonSeaMap(MoonSeaSkills):
         if isl_type == MoonSeaType.island100:
             logger.warning('The island type was not recognized')
             logger.warning('Pick one at random, starting from the right')
-            while 1:
+            positions = (self.C_ISLAND_ENTER_1, self.C_ISLAND_ENTER_2, self.C_ISLAND_ENTER_3,
+                         self.C_ISLAND_ENTER_4, self.C_ISLAND_ENTER_5, self.C_ISLAND_ENTER_6)
+            deadline = time.monotonic() + 35
+            attempt = 0
+            while time.monotonic() < deadline:
                 self.screenshot()
+                if self.in_active_battle():
+                    self.resume_active_battle()
+                    return
+                if self.island_encounter_visible() is True:
+                    break
                 if not self.in_main() and self.appear(self.I_BACK_EXIT):
                     break
                 if self.appear_then_click(self.I_UI_CANCEL, interval=1):
                     continue
-                if self.click(self.C_ISLAND_ENTER_1, interval=2):
+                if self.click_visible_island_label():
+                    time.sleep(2)
                     continue
-                if self.click(self.C_ISLAND_ENTER_2, interval=2):
-                    continue
-                if self.click(self.C_ISLAND_ENTER_3, interval=2):
-                    continue
-                if self.click(self.C_ISLAND_ENTER_4, interval=2):
-                    continue
-                if self.click(self.C_ISLAND_ENTER_5, interval=2):
-                    continue
-                if self.click(self.C_ISLAND_ENTER_6, interval=2):
-                    continue
+                self.click(positions[attempt % len(positions)], interval=2)
+                attempt += 1
+                time.sleep(1)
+            else:
+                raise GameStuckError('六道六个选岛位置重试后未确认进入，保留进度')
             logger.info('Entering island randomly')
             return
         isl_roi = [isl_roi[0]-40, isl_roi[1] + 70, isl_roi[2] + 40, isl_roi[3]+40]
         self.C_ISLAND_ENTER.roi_front = isl_roi
         while 1:
             self.screenshot()
+            if self.in_active_battle():
+                self.resume_active_battle()
+                return
+            if self.island_encounter_visible() is True:
+                break
             if not self.in_main() and self.appear(self.I_BACK_EXIT):
                 break
             if self.click(self.C_ISLAND_ENTER, interval=2.5):
                 continue
         logger.info('Entering island')
         return
+
+    def island_encounter_visible(self):
+        box = (20, 0, 350, 100)
+        reader = RuleOcr(roi=box, area=box, mode='Full', method='Default',
+                         keyword='', name='six_realms_entered_island')
+        text = ''.join(row.ocr_text for row in reader.detect_and_ocr(self.device.image)).replace(' ', '')
+        return any(name in text for name in ('鏖战之屿', '战之屿', '星之屿', '神秘之屿',
+                                              '神秘之岛', '宁息之屿', '混沌之屿'))
+
+    def click_visible_island_label(self):
+        box = (150, 150, 1000, 430)
+        reader = RuleOcr(roi=box, area=box, mode='Full', method='Default',
+                         keyword='', name='six_realms_island_label_fallback')
+        rows = reader.detect_and_ocr(self.device.image)
+        text = ''.join(row.ocr_text for row in rows)
+        if '是否消耗300万相铃召唤宁息之屿' in text:
+            buttons = [row for row in rows if row.ocr_text.strip() == '取消']
+            if len(buttons) == 1:
+                points = buttons[0].box
+                self.device.click(int(box[0] + points[:, 0].mean()),
+                                  int(box[1] + points[:, 1].mean()),
+                                  control_name='six_realms_cancel_unexpected_summon')
+            return True
+        labels = [row for row in rows
+                  if ''.join(row.ocr_text.split()) in ('战', '魔战', '蜜战', '混沌', '神秘', '宁息', '星')]
+        for row in sorted(labels, key=lambda item: item.box[:, 0].mean(), reverse=True):
+            center_x = box[0] + row.box[:, 0].mean()
+            center_y = box[1] + row.box[:, 1].mean()
+            if 200 <= center_x <= 1120 and 250 <= center_y <= 480:
+                self.device.click(int(center_x), int(center_y + 70),
+                                  control_name='six_realms_visible_island_entry')
+                return True
+        return False
 
     def activate_store(self) -> bool:
         """
