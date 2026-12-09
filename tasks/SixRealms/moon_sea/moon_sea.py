@@ -146,12 +146,7 @@ class MoonSea(MoonSeaMap, MoonSeaL101, MoonSeaL102, MoonSeaL103, MoonSeaL104, Mo
         return True
 
     def on_moon_map(self):
-        if not self.in_main():
-            return False
-        box = (50, 0, 300, 90)
-        reader = RuleOcr(roi=box, area=box, mode='Full', method='Default',
-                         keyword='', name='six_realms_resume_map')
-        return any('月之海' in row.ocr_text for row in reader.detect_and_ocr(self.device.image))
+        return self._moon_map_title_visible()
 
     def in_active_battle(self):
         box = (850, 560, 430, 160)
