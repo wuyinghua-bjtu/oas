@@ -25,7 +25,7 @@ class GuardianDailyExhausted(RuntimeError):
 def guardian_daily_exhausted(image):
     if not detect(image, 'guard_entry'):
         return False
-    box = (470, 205, 340, 75)
+    box = (0, 0, 1280, 720)
     reader = RuleOcr(roi=box, area=box, mode='Full', method='Default', keyword='',
                      name='mentorship_guard_daily_exhausted')
     return any(''.join(row.ocr_text.split()) == '当天次数已用完'
@@ -113,6 +113,7 @@ class GuardianDevices:
                 if not detect(image, 'guard_entry'):
                     break
                 m.click(1065, 220, control_name='mentor_guard_entry')
+                time.sleep(1)
                 def entry_result(frame):
                     if detect(frame, 'guard_invite_entry'):
                         return True

@@ -32,6 +32,7 @@ class GuardianDailyExhaustedTests(unittest.TestCase):
             return kind == 'guard_entry'
         pair._wait = lambda device, predicate, timeout: predicate(object())
         with patch('tasks.Mentorship.guardian_device.detect', side_effect=detect_screen), \
+                patch('tasks.Mentorship.guardian_device.time.sleep'), \
                 patch('tasks.Mentorship.guardian_device.guardian_daily_exhausted', return_value=True):
             with self.assertRaises(GuardianDailyExhausted):
                 pair.invite_and_lock()
