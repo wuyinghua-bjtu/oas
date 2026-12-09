@@ -14,6 +14,13 @@ from tasks.SixRealms.common import MoonSeaType
 from tasks.SixRealms.oas_ocr import StoneOcr, VerticalText
 
 
+def island_label(text):
+    normalized = ''.join(text.split())
+    if normalized == '远宁息':
+        return '宁息'
+    return normalized
+
+
 class MoonSeaMap(MoonSeaSkills):
     map_ocr = StoneOcr(
         roi=(0, 0, 1280, 720),
@@ -46,7 +53,7 @@ class MoonSeaMap(MoonSeaSkills):
             # box 是四个点坐标 左上， 右上， 右下， 左下
             x1, y1, x2, y2 = result.box[0][0], result.box[0][1], result.box[2][0], result.box[2][1]
             w, h = x2 - x1, y2 - y1
-            text = result.ocr_text
+            text = island_label(result.ocr_text)
 
             if self.contains_any_char(result.ocr_text, chars='回合国') and \
                     (x1 > 1000 and y1 + h < 300):
@@ -59,22 +66,22 @@ class MoonSeaMap(MoonSeaSkills):
                     isl_num = int(match.group())
             if x1 < rx1 or x2 > rx2 or y1 < ry1 or y2 > ry2:
                 continue
-            if isl_type == MoonSeaType.island100 and self.contains_any_char(result.ocr_text, chars='宁息'):
+            if isl_type == MoonSeaType.island100 and self.contains_any_char(text, chars='宁息'):
                 # 如果身上没有达到300块钱就不去了
                 if self.appear(self.I_M_STORE):
                     continue
                 isl_type = MoonSeaType.island101
                 isl_roi = x1, y1, w, h
-            elif isl_type == MoonSeaType.island100 and self.contains_any_char(result.ocr_text, chars='神秘'):
+            elif isl_type == MoonSeaType.island100 and self.contains_any_char(text, chars='神秘'):
                 isl_type = MoonSeaType.island102
                 isl_roi = x1, y1, w, h
-            elif isl_type == MoonSeaType.island100 and self.contains_any_char(result.ocr_text, chars='回混范'):
+            elif isl_type == MoonSeaType.island100 and self.contains_any_char(text, chars='回混范'):
                 isl_type = MoonSeaType.island103
                 isl_roi = x1, y1, w, h
-            elif isl_type == MoonSeaType.island100 and self.contains_any_char(result.ocr_text, chars='蜜馨屡战'):
+            elif isl_type == MoonSeaType.island100 and self.contains_any_char(text, chars='蜜馨屡战'):
                 isl_type = MoonSeaType.island104
                 isl_roi = x1, y1, w, h
-            elif isl_type == MoonSeaType.island100 and self.contains_any_char(result.ocr_text, chars='星之'):
+            elif isl_type == MoonSeaType.island100 and self.contains_any_char(text, chars='星之'):
                 isl_type = MoonSeaType.island105
                 isl_roi = x1, y1, w, h
         logger.info('Island type: {}, Residue: {}, ROI: {}'.format(isl_type, isl_num, isl_roi))
@@ -109,7 +116,11 @@ class MoonSeaMap(MoonSeaSkills):
                 raise GameStuckError('六道六个选岛位置重试后未确认进入，保留进度')
             logger.info('Entering island randomly')
             return
-        isl_roi = [isl_roi[0]-40, isl_roi[1] + 70, isl_roi[2] + 40, isl_roi[3]+40]
+        label_x, label_y, label_width, label_height = isl_roi
+        center_x = label_x + label_width / 2
+        center_y = label_y + label_height / 2
+        entry_y = center_y if label_height >= 60 else center_y + 70
+        isl_roi = [int(center_x - 12), int(entry_y - 12), 24, 24]
         self.C_ISLAND_ENTER.roi_front = isl_roi
         deadline = time.monotonic() + 35
         while 1:
@@ -153,12 +164,17 @@ class MoonSeaMap(MoonSeaSkills):
         island_labels = ('战', '魔战', '蜜战', '混沌', '神秘', '宁息', '星',
                          '鏖战之屿', '鏖战之岛', '战之屿', '混沌之屿', '混沌之岛',
                          '神秘之屿', '神秘之岛', '宁息之屿', '宁息之岛', '星之屿', '星之岛')
-        if not any(''.join(row.ocr_text.split()) in island_labels for row in rows):
+        if not any(island_label(row.ocr_text) in island_labels for row in rows):
             vertical = VerticalText(roi=box, area=box, mode='Full', method='Default',
                                     keyword='', name='six_realms_vertical_island_fallback')
             rows = vertical.detect_and_ocr(self.device.image)
+        if not any(island_label(row.ocr_text) in island_labels for row in rows):
+            box = (0, 0, 1280, 720)
+            full = RuleOcr(roi=box, area=box, mode='Full', method='Default',
+                           keyword='', name='six_realms_full_island_fallback')
+            rows = full.detect_and_ocr(self.device.image)
         labels = [row for row in rows
-                  if ''.join(row.ocr_text.split()) in island_labels]
+                  if island_label(row.ocr_text) in island_labels]
         for row in sorted(labels, key=lambda item: item.box[:, 0].mean(), reverse=True):
             center_x = box[0] + row.box[:, 0].mean()
             center_y = box[1] + row.box[:, 1].mean()

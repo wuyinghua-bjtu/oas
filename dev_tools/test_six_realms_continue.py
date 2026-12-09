@@ -133,6 +133,53 @@ class ContinueTests(unittest.TestCase):
             with self.assertRaises(GameStuckError):
                 MoonSeaMap.enter_island(task, MoonSeaType.island104, (400, 300, 40, 100))
         task.click.assert_called_once_with(task.C_ISLAND_ENTER, interval=2.5)
+        self.assertEqual(task.C_ISLAND_ENTER.roi_front, [408, 338, 24, 24])
+
+    def test_full_frame_fallback_recovers_observed_ningxi_alias(self):
+        import numpy as np
+        from types import SimpleNamespace
+        from tasks.SixRealms.moon_sea.map import MoonSeaMap
+        task = Mock()
+        cropped = Mock()
+        cropped.detect_and_ocr.return_value = []
+        vertical = Mock()
+        vertical.detect_and_ocr.return_value = [SimpleNamespace(ocr_text='4')]
+        full = Mock()
+        full.detect_and_ocr.return_value = [
+            SimpleNamespace(ocr_text='月之海', box=np.array([[104, 21], [198, 21], [198, 60], [104, 60]])),
+            SimpleNamespace(ocr_text='远宁息', box=np.array([[645, 413], [676, 413], [676, 504], [645, 504]])),
+            SimpleNamespace(ocr_text='召唤宁息', box=np.array([[1125, 667], [1185, 667], [1185, 705], [1125, 705]]))]
+        with patch('tasks.SixRealms.moon_sea.map.RuleOcr', side_effect=[cropped, full]), \
+                patch('tasks.SixRealms.moon_sea.map.VerticalText', return_value=vertical):
+            self.assertTrue(MoonSeaMap.click_visible_island_label(task))
+        task.device.click.assert_called_once_with(660, 458, control_name='six_realms_visible_island_entry')
+
+    def test_recognized_horizontal_island_click_uses_single_offset(self):
+        from tasks.SixRealms.common import MoonSeaType
+        from tasks.SixRealms.moon_sea.map import MoonSeaMap
+        task = Mock()
+        task.in_active_battle.return_value = False
+        task.island_encounter_visible.return_value = True
+        MoonSeaMap.enter_island(task, MoonSeaType.island104, (646, 405, 27, 42))
+        self.assertEqual(task.C_ISLAND_ENTER.roi_front, [647, 484, 24, 24])
+
+    def test_full_frame_fallback_cannot_click_map_title_or_summon_control(self):
+        import numpy as np
+        from types import SimpleNamespace
+        from tasks.SixRealms.moon_sea.map import MoonSeaMap
+        task = Mock()
+        cropped = Mock()
+        cropped.detect_and_ocr.return_value = []
+        vertical = Mock()
+        vertical.detect_and_ocr.return_value = []
+        full = Mock()
+        full.detect_and_ocr.return_value = [
+            SimpleNamespace(ocr_text='月之海', box=np.array([[104, 21], [198, 21], [198, 60], [104, 60]])),
+            SimpleNamespace(ocr_text='宁息', box=np.array([[1125, 667], [1185, 667], [1185, 705], [1125, 705]]))]
+        with patch('tasks.SixRealms.moon_sea.map.RuleOcr', side_effect=[cropped, full]), \
+                patch('tasks.SixRealms.moon_sea.map.VerticalText', return_value=vertical):
+            self.assertFalse(MoonSeaMap.click_visible_island_label(task))
+        task.device.click.assert_not_called()
 
     def test_recognized_island_entry_stops_when_encounter_is_visible(self):
         from tasks.SixRealms.common import MoonSeaType
