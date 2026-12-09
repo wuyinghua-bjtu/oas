@@ -89,6 +89,28 @@ class SwitchSoul(BaseTask, SwitchSoulAssets):
         self.click_preset()
         self.switch_souls(target)
 
+    def soul_preset_panel_visible(self):
+        box = (700, 65, 190, 65)
+        reader = RuleOcr(roi=box, area=box, mode='Full', method='Default',
+                         keyword='', name='soul_preset_panel_title')
+        text = ''.join(''.join(row.ocr_text.split())
+                       for row in reader.detect_and_ocr(self.device.image))
+        return '队伍预设' in text or ('全队' in text and ('预设' in text or '御魂' in text))
+
+    def wait_soul_preset_panel(self, attempts: int = 3, interval: float = 0.4) -> bool:
+        """Confirm the preset panel on fresh frames.
+
+        soul_preset_panel_visible() reads device.image without capturing, so a
+        mid-animation frame can look empty while the panel is still open.
+        """
+        for index in range(attempts):
+            self.screenshot()
+            if self.soul_preset_panel_visible():
+                return True
+            if index + 1 < attempts:
+                sleep(interval)
+        return False
+
     def click_preset(self) -> None:
         """
         点击预设
@@ -103,15 +125,7 @@ class SwitchSoul(BaseTask, SwitchSoulAssets):
                 if self.dismiss_optional_audio_download():
                     deadline.reset()
                     continue
-            if self.appear(self.I_SOU_SWITCH_1):
-                break
-            if self.appear(self.I_SOU_SWITCH_2):
-                break
-            if self.appear(self.I_SOU_SWITCH_3):
-                break
-            if self.appear(self.I_SOU_SWITCH_4):
-                break
-            if self.appear(self.I_SOU_TEAM_PRESENT):
+            if self.soul_preset_panel_visible():
                 break
             if deadline.reached():
                 raise GameStuckError('Cannot recognize soul preset panel')
@@ -150,9 +164,14 @@ class SwitchSoul(BaseTask, SwitchSoulAssets):
             return match[team]
 
         # 滑动至分组最上层(分組過多, 导致第一个分组显示不全)
+        # 分组名 OCR 会抖动，滑动次数必须有上限；面板一旦关掉就不能继续盲滑。
         cur_text = ""
-        while 1:
+        for _ in range(3):
             self.screenshot()
+            if not self.soul_preset_panel_visible():
+                logger.warning('Soul preset panel closed while scrolling to top; reopening')
+                self.click_preset()
+                break
             compare1 = self.O_SS_GROUP_NAME.detect_and_ocr(self.device.image)
             ocr_text = str([result.ocr_text for result in compare1])
             # 相等时 滑动到最上层
@@ -177,6 +196,10 @@ class SwitchSoul(BaseTask, SwitchSoulAssets):
         #     if self.appear(target_check):
         #         break
         # 2023.8.5 修改为无反馈的点击切换
+        # 面板可能刚被滑动动画或误触关掉：用新帧复核，必要时重新打开，而不是直接判死。
+        if not self.wait_soul_preset_panel():
+            logger.warning('Soul preset panel lost before group selection; reopening')
+            self.click_preset()
         for i in range(2):
             self.click(target_click)
             sleep(0.5)
