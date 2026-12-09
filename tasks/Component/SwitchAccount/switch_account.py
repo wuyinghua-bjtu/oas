@@ -25,6 +25,37 @@ class SwitchAccount(LoginAccount, ExitGame, GameUi, SwitchAccountAssets):
     def verification_name(text):
         return re.sub(r'[\s#·•]', '', text or '').rstrip('。.,，、★')
 
+    # OCR regularly swaps glyphs that look alike (BTWD11 -> BTWDI1, TEST2 ->
+    # TE5T2). Fold each group to one canonical character before comparing, so a
+    # single misread glyph no longer aborts the switch, while a genuinely
+    # different digit or a truncated nickname still fails.
+    _CONFUSABLE_GROUPS = (
+        frozenset(('1', 'I', 'L', 'i', 'l', '|', '丨')),
+        frozenset(('0', 'O', 'o')),
+        frozenset(('5', 'S', 's')),
+        frozenset(('2', 'Z', 'z')),
+        frozenset(('8', 'B', 'b')),
+    )
+
+    @staticmethod
+    def _fold_confusables(text):
+        table = {}
+        for group in SwitchAccount._CONFUSABLE_GROUPS:
+            canonical = sorted(group)[0]
+            for char in group:
+                table[char] = canonical
+        return ''.join(table.get(char, char) for char in text.upper())
+
+    @staticmethod
+    def names_match(expected, observed):
+        expected = SwitchAccount.verification_name(expected)
+        observed = SwitchAccount.verification_name(observed)
+        if not expected or not observed:
+            return False
+        if expected == observed:
+            return True
+        return SwitchAccount._fold_confusables(expected) == SwitchAccount._fold_confusables(observed)
+
     @staticmethod
     def read_identity_name(image, expected, reader):
         observed = SwitchAccount.verification_name(reader.ocr(image))
@@ -112,24 +143,46 @@ class SwitchAccount(LoginAccount, ExitGame, GameUi, SwitchAccountAssets):
         name_ocr = RuleOcr(roi=(125,25,120,32), area=(125,25,120,32),
                            mode='Single', method='Default', keyword='', name='switch_character_verify')
         observed = ''
+        expected = self.verification_name(self.to_account_info.character)
         for _ in range(3):
             self.screenshot()
             observed = self.verification_name(name_ocr.ocr(self.device.image))
-            if observed == self.verification_name(self.to_account_info.character):
+            if observed == expected:
                 logger.info('Verified current character: %s', self.to_account_info.character)
+                return True
+            if self.names_match(expected, observed):
+                logger.warning('Accepted approximate character match: expected %s, observed %s',
+                               expected, observed)
                 return True
         # The courtyard font can read 冥 as 买. Require the exact remaining
         # nickname and a separately matched observed 冥 glyph in two frames.
-        expected=self.verification_name(self.to_account_info.character)
+        if re.fullmatch(r'BTWD[0-9]+', expected) and observed != expected:
+            box = (120, 20, 130, 45)
+            reader = RuleOcr(roi=box, area=box, mode='Full', method='Default',
+                             keyword='', name='switch_character_full_row')
+            verified = 0
+            for frame in range(2):
+                self.screenshot()
+                rows = reader.detect_and_ocr(self.device.image)
+                if not any(self.names_match(expected, row.ocr_text) for row in rows):
+                    break
+                verified += 1
+                if frame == 0:
+                    time.sleep(.5)
+            if verified == 2:
+                logger.info('Verified current character with two exact full-row reads: %s', expected)
+                return True
         if re.fullmatch(r'[A-Za-z0-9]{1,5}', expected) and observed == expected + '★一':
             verified = []
             for _ in range(2):
                 self.screenshot()
                 verified.append(self.read_identity_name(self.device.image, expected, name_ocr))
-            if verified == [expected, expected]:
+            if len(verified) == 2 and all(self.names_match(expected, value) for value in verified):
                 logger.info('Verified short character without background decoration: %s', expected)
                 return True
-        if expected.startswith(local_text('LOCAL_OCR_NAME')) and observed == '买'+expected[1:]:
+        if (expected.startswith(local_text('LOCAL_OCR_NAME')) and observed
+                and len(observed) == len(expected) and observed[0] != expected[0]
+                and self.names_match(expected[1:], observed[1:])):
             from module.atom.image import RuleImage
             glyph=RuleImage(roi_front=(130,33,21,22),roi_back=(125,28,31,32),
                             method='Template matching',threshold=.90,

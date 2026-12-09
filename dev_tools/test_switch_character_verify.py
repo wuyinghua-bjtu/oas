@@ -18,6 +18,7 @@ class SwitchCharacterVerificationTests(unittest.TestCase):
         task.device = Mock()
         task.ui_get_current_page = Mock(return_value=page_login)
         task.login = Mock(return_value=True)
+        task.account_selector_open = Mock(return_value=False)
         task.screenshot = Mock()
         return task
 
@@ -43,6 +44,47 @@ class SwitchCharacterVerificationTests(unittest.TestCase):
                     with self.assertRaises(RequestHumanTakeover):
                         task.switchAccount(skip_harvest=True)
                     self.assertEqual(ocr.return_value.ocr.call_count, 3)
+
+    def test_btwd_one_requires_two_matching_full_row_reads(self):
+        for names, accepted in ((['BTWD1', 'BTWD1'], True),
+                                (['BTWD1', 'BTWD2'], False),
+                                (['BTWD10'], False)):
+            with self.subTest(names=names):
+                task = self.task('BTWD1')
+                broad, full = Mock(), Mock()
+                broad.ocr.return_value = ''
+                full.detect_and_ocr.side_effect = [[SimpleNamespace(ocr_text=name)] for name in names]
+                with patch(MODULE + '.LoginHandler'), patch(MODULE + '.RuleOcr', side_effect=[broad, full]), \
+                        patch(MODULE + '.time.sleep'):
+                    if accepted:
+                        self.assertTrue(task.switchAccount(skip_harvest=True))
+                        self.assertEqual(full.detect_and_ocr.call_count, 2)
+                    else:
+                        with self.assertRaises(RequestHumanTakeover):
+                            task.switchAccount(skip_harvest=True)
+                task.device.app_stop.assert_not_called()
+                task.device.app_start.assert_not_called()
+
+    def test_names_match_tolerates_confusable_glyphs_only(self):
+        for expected, observed, accepted in (('BTWD11', 'BTWDI1', True),
+                                            ('BTWD11', 'BTWDl1', True),
+                                            ('TEST2', 'TE5T2', True),
+                                            ('btwd11', 'BTWD11', True),
+                                            ('BTWD11', 'BTWD12', False),
+                                            ('BTWD1', 'BTWD10', False),
+                                            ('测试角色001', '测试角色009', False),
+                                            ('', '', False)):
+            with self.subTest(expected=expected, observed=observed):
+                self.assertEqual(SwitchAccount.names_match(expected, observed), accepted)
+
+    def test_confusable_nickname_read_switches_without_extra_frames(self):
+        for expected, observed in (('BTWD11', 'BTWDI1'), ('TEST2', 'TE5T2')):
+            with self.subTest(expected=expected, observed=observed):
+                task = self.task(expected)
+                with patch(MODULE + '.LoginHandler'), patch(MODULE + '.RuleOcr') as ocr:
+                    ocr.return_value.ocr.return_value = observed
+                    self.assertTrue(task.switchAccount(skip_harvest=True))
+                self.assertEqual(ocr.return_value.ocr.call_count, 1)
 
     def test_trailing_background_star_preserves_exact_nickname(self):
         task = self.task('TEST2')
