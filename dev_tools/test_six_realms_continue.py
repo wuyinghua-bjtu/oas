@@ -171,6 +171,22 @@ class ContinueTests(unittest.TestCase):
         task.click.assert_not_called()
         task.click_visible_island_label.assert_not_called()
 
+    def test_observed_aozhan_labels_are_recognized_without_random_fallback(self):
+        import numpy as np
+        from types import SimpleNamespace
+        from tasks.SixRealms.moon_sea.map import MoonSeaMap
+        for text in ('鏖战', '嫩鏖战', '嫩塵战'):
+            with self.subTest(text=text):
+                task = Mock()
+                reader = Mock()
+                reader.detect_and_ocr.return_value = [SimpleNamespace(
+                    ocr_text=text, box=np.array([[495, 265], [521, 265], [521, 291], [495, 291]]))]
+                with patch('tasks.SixRealms.moon_sea.map.RuleOcr', return_value=reader), \
+                        patch('tasks.SixRealms.moon_sea.map.VerticalText') as vertical:
+                    self.assertTrue(MoonSeaMap.click_visible_island_label(task))
+                task.device.click.assert_called_once_with(658, 498, control_name='six_realms_visible_island_entry')
+                vertical.assert_not_called()
+
     def test_visible_center_island_label_uses_crop_offset(self):
         import numpy as np
         from types import SimpleNamespace

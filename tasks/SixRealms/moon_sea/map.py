@@ -18,6 +18,8 @@ def island_label(text):
     normalized = ''.join(text.split())
     if normalized == '远宁息':
         return '宁息'
+    if normalized in ('嫩鏖战', '嫩塵战'):
+        return '鏖战'
     return normalized
 
 
@@ -161,7 +163,7 @@ class MoonSeaMap(MoonSeaSkills):
                                   int(box[1] + points[:, 1].mean()),
                                   control_name='six_realms_cancel_unexpected_summon')
             return True
-        island_labels = ('战', '魔战', '蜜战', '混沌', '神秘', '宁息', '星',
+        island_labels = ('战', '鏖战', '魔战', '蜜战', '混沌', '神秘', '宁息', '星',
                          '鏖战之屿', '鏖战之岛', '战之屿', '混沌之屿', '混沌之岛',
                          '神秘之屿', '神秘之岛', '宁息之屿', '宁息之岛', '星之屿', '星之岛')
         if not any(island_label(row.ocr_text) in island_labels for row in rows):
