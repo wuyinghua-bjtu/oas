@@ -19,7 +19,7 @@ from tasks.GotoMain.script_task import ScriptTask as GotoMain
 from .battle_pair import PairBattle
 from .buff_device import MasterBuffs
 from .guard_remaining import read_remaining
-from .guardian_device import GuardianDevices
+from .guardian_device import GuardianDevices, GuardianDailyExhausted
 from .navigation import go_activity_menu, leave_activity_menu, read_normal_remaining
 from .normal_device import NormalDevices
 from .private_room import create_private_room
@@ -120,13 +120,16 @@ def run_verified_daily(config, mentor, apprentice, name, day=None, apprentice_co
     if remaining is None:
         raise RuntimeError('无法确认守护历练剩余次数')
     while remaining:
-        for attempt in range(2):
-            if guardian.invite_and_lock():
-                break
-            if attempt == 0:
-                _require(go_activity_menu(config, mentor), '守护重试前未能返回妖气探索')
-        else:
-            raise GameStuckError('守护邀请或阵容锁定未确认，已安全退房，稍后重试')
+        try:
+            for attempt in range(2):
+                if guardian.invite_and_lock():
+                    break
+                if attempt == 0:
+                    _require(go_activity_menu(config, mentor), '守护重试前未能返回妖气探索')
+            else:
+                raise GameStuckError('守护邀请或阵容锁定未确认，已安全退房，稍后重试')
+        except GuardianDailyExhausted:
+            break
         _require(guardian.start(), '守护开战未确认')
         _require(PairBattle(mentor, apprentice).run(timeout=180, guardian=True), '守护双端结算未确认')
         after = read_remaining(mentor)

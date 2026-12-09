@@ -8,6 +8,7 @@ import time
 import cv2
 import numpy as np
 
+from module.atom.ocr import RuleOcr
 from tasks.Component.GeneralBattle.assets import GeneralBattleAssets
 from tasks.Component.GeneralInvite.assets import GeneralInviteAssets
 from .identity import find_guard_candidate, both_guard_rooms_have_apprentice
@@ -15,6 +16,20 @@ from .invitation import invite_guard_with_listener
 from .lineup import lock_guard_lineups
 from .vision import detect, lineup_state
 from .room_exit import leave_team_room
+
+
+class GuardianDailyExhausted(RuntimeError):
+    pass
+
+
+def guardian_daily_exhausted(image):
+    if not detect(image, 'guard_entry'):
+        return False
+    box = (470, 205, 340, 75)
+    reader = RuleOcr(roi=box, area=box, mode='Full', method='Default', keyword='',
+                     name='mentorship_guard_daily_exhausted')
+    return any(''.join(row.ocr_text.split()) == '当天次数已用完'
+               for row in reader.detect_and_ocr(image))
 
 
 def _selected(image, candidate):
@@ -98,7 +113,13 @@ class GuardianDevices:
                 if not detect(image, 'guard_entry'):
                     break
                 m.click(1065, 220, control_name='mentor_guard_entry')
-                if self._wait(m, lambda frame: detect(frame, 'guard_invite_entry'), timeout=8):
+                def entry_result(frame):
+                    if detect(frame, 'guard_invite_entry'):
+                        return True
+                    if guardian_daily_exhausted(frame):
+                        raise GuardianDailyExhausted('守护历练当天次数已用完')
+                    return False
+                if self._wait(m, entry_result, timeout=8):
                     entered = True
                     break
                 time.sleep(1)
