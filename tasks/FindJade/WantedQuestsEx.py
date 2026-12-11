@@ -168,6 +168,11 @@ def enter_sender_exploration(self):
                 return
             continue
         confirmed_frames = 0
+        from tasks.FindJade.black_gold import board_visible
+        if getattr(self, 'black_gold_skin', False) is True and board_visible(self):
+            self.click(self.I_UI_BACK_RED, interval=2)
+            logger.info('FindJade sender entry v3: close verified quest board before courtyard navigation')
+            continue
         # The SDK welcome toast hides the top ticket marker, and the map
         # controls load after its back arrow. Do not back out mid-transition.
         if entered_at is not None and monotonic() - entered_at < 6:

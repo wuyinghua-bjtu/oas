@@ -13,6 +13,7 @@ class SenderExplorationEntryTests(unittest.TestCase):
         task.ui_page_appear.return_value = True
         task.appear_then_click.return_value = False
         task.ocr_appear_click.return_value = False
+        task.black_gold_skin = False
         return task
 
     def test_verified_label_requires_two_map_frames(self):
@@ -44,6 +45,17 @@ class SenderExplorationEntryTests(unittest.TestCase):
             with self.assertRaises(GameStuckError):
                 enter_sender_exploration(task)
         task.ocr_appear_click.assert_called_once()
+
+    def test_verified_board_closes_before_courtyard_click(self):
+        task = self.task()
+        task.black_gold_skin = True
+        task.sender_exploration_visible.side_effect = [False, True, True]
+        with patch('tasks.FindJade.black_gold.board_visible', return_value=True), \
+                patch('tasks.FindJade.WantedQuestsEx.monotonic', side_effect=[0, 1, 2, 3]):
+            enter_sender_exploration(task)
+        task.click.assert_called_once_with(task.I_UI_BACK_RED, interval=2)
+        task._click_exploration_label.assert_not_called()
+        task.run_additional.assert_not_called()
 
 
 if __name__ == '__main__':
