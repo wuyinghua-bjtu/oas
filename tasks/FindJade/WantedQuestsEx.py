@@ -178,6 +178,10 @@ def enter_sender_exploration(self):
         if self.appear_then_click(self.I_MAIN_GOTO_EXPLORATION, interval=2):
             entered_at = monotonic()
             continue
+        if self._click_exploration_label():
+            entered_at = monotonic()
+            logger.info('FindJade sender entry v2: clicked verified courtyard exploration label')
+            continue
         if self.ocr_appear_click(self.O_HOME_EXPLORE, interval=2):
             entered_at = monotonic()
             logger.info('FindJade clicked exploration; wait for map confirmation')
