@@ -22,6 +22,7 @@ class SenderExplorationEntryTests(unittest.TestCase):
         with patch('tasks.FindJade.WantedQuestsEx.monotonic', side_effect=[0, 1, 2, 3, 4]):
             enter_sender_exploration(task)
         task._click_exploration_label.assert_called_once()
+        task.run_additional.assert_called_once()
         task.ocr_appear_click.assert_not_called()
         self.assertIs(task.ui_current, page_exploration)
 
@@ -33,6 +34,7 @@ class SenderExplorationEntryTests(unittest.TestCase):
             with self.assertRaises(GameStuckError):
                 enter_sender_exploration(task)
         task._click_exploration_label.assert_not_called()
+        task.run_additional.assert_not_called()
 
     def test_missing_label_does_not_credit_navigation(self):
         task = self.task()

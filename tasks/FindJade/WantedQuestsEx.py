@@ -175,6 +175,7 @@ def enter_sender_exploration(self):
         if not self.ui_page_appear(page_main):
             self.appear_then_click(self.I_BACK_YOLLOW, interval=2)
             continue
+        self.run_additional(page_main, interval=2, skip_first_screenshot=False)
         if self.appear_then_click(self.I_MAIN_GOTO_EXPLORATION, interval=2):
             entered_at = monotonic()
             continue
