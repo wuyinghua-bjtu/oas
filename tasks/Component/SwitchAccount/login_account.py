@@ -324,9 +324,12 @@ class LoginAccount(BaseTask, SwitchAccountAssets):
 
                 # 找到该账号
                 scroll_target=False
-                for index, ocr_account in enumerate([ocrResItem.ocr_text for ocrResItem in ocrRes]):
-                    if not accountInfo.is_account_alias(ocr_account):
-                        continue
+                matches = [index for index, item in enumerate(ocrRes)
+                           if accountInfo.is_account_alias(item.ocr_text)]
+                if len(matches) > 1:
+                    logger.warning('Multiple saved account rows match the target. No account selected.')
+                    return False
+                for index in matches:
                     # if accountInfo.account in [ocrResItem.ocr_text for ocrResItem in ocrRes]:
                     #     index = [ocrResItem.ocr_text for ocrResItem in ocrRes].index(accountInfo.account)
                     ocrResBoxList = [ocrResItem.box for ocrResItem in ocrRes]
@@ -353,7 +356,7 @@ class LoginAccount(BaseTask, SwitchAccountAssets):
                                    + sum(float(point[1]) for point in points) / len(points))
                     self.device.click(target_x, target_y, control_name='saved_account_row')
                     selection_attempts += 1
-                    logger.info("account [ %s ] found", accountInfo.account)
+                    logger.info("Saved account row found, verifying selection")
                     if (self.wait_until_appear(self.I_SA_ACCOUNT_DROP_DOWN_CLOSED,wait_time=3)
                             and self.selected_account_matches(accountInfo)):
                         return True

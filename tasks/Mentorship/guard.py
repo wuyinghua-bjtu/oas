@@ -20,7 +20,9 @@ def decide_guard_invite(mentor_image, apprentice_image, candidate_text, expected
     if detect(apprentice_image, 'guard_invitation'):
         return GuardAction.ACCEPT_INVITE
     if detect(mentor_image, 'guard_invite_title'):
-        if ''.join(expected_name.split()) != ''.join(candidate_text.split()):
+        if (not isinstance(expected_name, str) or not expected_name.strip()
+                or not isinstance(candidate_text, str)
+                or ''.join(expected_name.split()) != ''.join(candidate_text.split())):
             return GuardAction.WAIT
         return GuardAction.SEND_INVITE if candidate_selected else GuardAction.SELECT_APPRENTICE
     if detect(mentor_image, 'guard_invite_entry'):
