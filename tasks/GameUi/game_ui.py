@@ -69,12 +69,12 @@ class GameUi(BaseTask, GameUiAssets):
         判断当前页面是否为page
         """
         self.maybe_screenshot(skip_first_screenshot)
-        if page is page_main:
         if page is page_login:
             if self.appear(page.check_button, interval):
                 return True
             from tasks.GameUi.login_page import current_login_page_visible
             return current_login_page_visible(self.device.image)
+        if page is page_main:
             from tasks.GameUi.courtyard_templates import CourtyardTemplateAssets
             if (not self.appear(self.I_CHECK_EXPLORATION)
                     and CourtyardTemplateAssets.menu_visible(self.device.image)):
@@ -303,6 +303,9 @@ class GameUi(BaseTask, GameUiAssets):
         :return: 执行了关闭返回True, 否则False
         """
         self.maybe_screenshot(skip_screenshot)
+        from tasks.GameUi.six_reward import dismiss_six_reward
+        if dismiss_six_reward(self, reader_type=RuleOcr):
+            return True
         timer = Timer(None).start()
         for close in self.ui_close:
             if self.appear_then_click(close, interval=1.5):

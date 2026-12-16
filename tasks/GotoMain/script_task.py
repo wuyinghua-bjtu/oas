@@ -50,6 +50,11 @@ class ScriptTask(GameUi):
         exit_cancel_count = 0
         while time.monotonic() - started < 35:
             self.screenshot()
+            from tasks.GameUi.six_reward import dismiss_six_reward
+            if dismiss_six_reward(self):
+                confirmed = 0
+                time.sleep(0.5)
+                continue
             if exit_cancel_count >= 3:
                 logger.warning('Exit dialog persisted after three cancellations; stop return recovery')
                 raise TaskEnd('Goto main unconfirmed: repeated exit dialog')
