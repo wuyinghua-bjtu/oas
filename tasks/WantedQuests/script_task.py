@@ -248,16 +248,16 @@ class ScriptTask(WQExplore, SecretScriptTask, WantedQuestsAssets):
         board_deadline = Timer(90).start()
         while 1:
             self.screenshot()
+            if board_deadline.reached():
+                logger.warning('悬赏板前置等待超时，不将未识别界面记为完成')
+                self.device.save_screenshot(genre='wanted_quests_board_timeout', interval=0)
+                return False
             if self.ui_reward_appear_click():
                 logger.info('关闭悬赏领奖弹窗')
                 sleep(.5)
                 continue
             reward_button = completed_reward_button(self.device.image)
             if reward_button:
-            if board_deadline.reached():
-                logger.warning('悬赏板前置等待超时，不将未识别界面记为完成')
-                self.device.save_screenshot(genre='wanted_quests_board_timeout', interval=0)
-                return False
                 if monotonic() - last_reward_click >= 3:
                     if reward_clicks >= 3:
                         logger.warning('悬赏领奖按钮重复出现，稍后重试')

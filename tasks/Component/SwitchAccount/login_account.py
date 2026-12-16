@@ -263,6 +263,18 @@ class LoginAccount(BaseTask, SwitchAccountAssets):
                 continue
         return
 
+    def selected_account_matches(self, accountInfo):
+        for frame in range(2):
+            self.screenshot()
+            if not self.appear(self.I_SA_ACCOUNT_DROP_DOWN_CLOSED):
+                return False
+            selected = self.O_SA_ACCOUNT_ACCOUNT_SELECTED.ocr_single(self.device.image).strip()
+            if not accountInfo.is_account_alias(selected):
+                return False
+            if frame == 0:
+                time.sleep(.5)
+        return True
+
     def selectAccount(self, accountInfo: AccountInfo):
         logger.info("start selectAccount")
         self.screenshot()
@@ -283,6 +295,7 @@ class LoginAccount(BaseTask, SwitchAccountAssets):
                                 mode='default', name='account_list_next')
         scroll_up = RuleSwipe((650, 365, 10, 10), (650, 495, 10, 10),
                               mode='default', name='account_list_previous')
+        selection_attempts = 0
         # 正常情况一次就行,但防不住OCR搞幺蛾子 保险起见 多来几次吧 反正挂机不差这点
         for i in range(3):
             # A list that stops moving must end the search: repeating the same
@@ -315,18 +328,6 @@ class LoginAccount(BaseTask, SwitchAccountAssets):
                     if not accountInfo.is_account_alias(ocr_account):
                         continue
                     # if accountInfo.account in [ocrResItem.ocr_text for ocrResItem in ocrRes]:
-    def selected_account_matches(self, accountInfo):
-        for frame in range(2):
-            self.screenshot()
-            if not self.appear(self.I_SA_ACCOUNT_DROP_DOWN_CLOSED):
-                return False
-            selected = self.O_SA_ACCOUNT_ACCOUNT_SELECTED.ocr_single(self.device.image).strip()
-            if not accountInfo.is_account_alias(selected):
-                return False
-            if frame == 0:
-                time.sleep(.5)
-        return True
-
                     #     index = [ocrResItem.ocr_text for ocrResItem in ocrRes].index(accountInfo.account)
                     ocrResBoxList = [ocrResItem.box for ocrResItem in ocrRes]
                     self.O_SA_ACCOUNT_ACCOUNT_LIST.area = [
@@ -356,7 +357,6 @@ class LoginAccount(BaseTask, SwitchAccountAssets):
                     if (self.wait_until_appear(self.I_SA_ACCOUNT_DROP_DOWN_CLOSED,wait_time=3)
                             and self.selected_account_matches(accountInfo)):
                         return True
-        selection_attempts = 0
                     scroll_target=True
                     break
 
