@@ -11,6 +11,16 @@ from datetime import datetime
 from pathlib import Path
 
 import psutil
+import importlib
+import tasks.Component.GeneralRoom.general_room as _room_module
+import tasks.EvoZone.script_task as _evo_module
+# Only the scheduler loads this file as "script_task". Ordinary imports must
+# not replace the base classes of existing EyeAwakening or team participants.
+if __name__ == 'script_task':
+    importlib.reload(_room_module)
+    importlib.reload(_evo_module)
+from tasks.GroupedAwakening.errors import BattleRecoveryUnsafe
+from tasks.GroupedAwakening.ledger import finalize_settled_round
 from module.atom.ocr import RuleOcr
 from module.exception import GameStuckError, ScriptEnd, TaskEnd
 from module.logger import logger
@@ -322,6 +332,17 @@ class Participant(EvoTask):
 
 
 class ScriptTask(EvoTask):
+    @staticmethod
+    def _reconcile_manual_round(record):
+        """Never create a second room for an unresolved challenge, even on round one."""
+        if not any(key in record for key in ('active_round', 'pending_round', 'battle_phase')) and not record.get('battle_in_progress'):
+            return
+        if (record.get('accounts') != dict(zip(WINDOWS, EXPECTED_NAMES))
+                or record.get('target') != 15
+                or not finalize_settled_round(record, WINDOWS, datetime.now().isoformat(timespec='seconds'))):
+            raise BattleRecoveryUnsafe('三窗口上场结算未核实，保留原记录，禁止重复挑战')
+        record['rounds'][-1]['all_three_won'] = True
+
     def run(self):
         if self.config.config_name != 'oas_leveling':
             raise ScriptEnd('三窗口觉醒仅支持 oas_leveling 配置')
@@ -333,8 +354,11 @@ class ScriptTask(EvoTask):
         previous = sorted(directory.glob('*.json'), key=lambda p:p.stat().st_mtime)
         if previous:
             saved = json.loads(previous[-1].read_text(encoding='utf-8'))
-            if (saved.get('status') != '完成' and 0 < saved.get('completed',0) < 15
-                    and saved.get('accounts') == dict(zip(WINDOWS,EXPECTED_NAMES))):
+            if (saved.get('status') != '完成'
+                    and (saved.get('battle_in_progress')
+                         or any(key in saved for key in ('active_round', 'pending_round', 'battle_phase'))
+                         or (0 < saved.get('completed', 0) <= 15
+                             and saved.get('accounts') == dict(zip(WINDOWS, EXPECTED_NAMES))))):
                 path = previous[-1]
                 record = saved
                 record['status'] = '运行中'
@@ -350,6 +374,10 @@ class ScriptTask(EvoTask):
             temporary.replace(path)
 
         try:
+            self._reconcile_manual_round(record)
+            if record['completed'] == 15:
+                record['status'] = '完成'
+                return
             # Read-only MuMu inventory: never start a VM or change its settings.
             inventory = json.loads(subprocess.check_output(
                 [str(MANAGER), 'info', '-v', 'all'], creationflags=subprocess.CREATE_NO_WINDOW))
@@ -399,12 +427,22 @@ class ScriptTask(EvoTask):
                 leader.screenshot()
                 if not leader.is_in_room() or leader.appear(leader.I_ADD_1) or leader.appear(leader.I_ADD_2):
                     raise GameStuckError('三人队伍未满，禁止开始挑战')
+                record.update(battle_in_progress=True, active_round=round_index+1, battle_phase='starting')
+                save()
                 leader.click_fire()
-                self.battle(players, round_index == 14, record, save)
+                record['battle_phase'] = 'fighting'
+                save()
+                try:
+                    self.battle(players, round_index == 14, record, save)
+                except TeamBattleFailed:
+                    for key in ('pending_round', 'battle_in_progress', 'active_round', 'battle_phase'):
+                        record.pop(key, None)
+                    raise
                 record['completed'] += 1
                 record['rounds'].append({'round':round_index+1, 'all_three_won':True,
                                          'finished_at':datetime.now().isoformat(timespec='seconds')})
-                record.pop('pending_round', None)
+                for key in ('pending_round', 'battle_in_progress', 'active_round', 'battle_phase'):
+                    record.pop(key, None)
                 save()
                 logger.info('三窗口火麒麟十层：%s/15，三人均完成结算', record['completed'])
             record['status'] = '完成'
@@ -595,12 +633,26 @@ class ScriptTask(EvoTask):
             return False
         return identity
 
-    @staticmethod
-    def battle(players, final, record, save):
+    @classmethod
+    def battle(cls, players, final, record, save):
         pending = record.get('pending_round', {})
         windows = [p.device.config.script.device.handle for p in players]
-        won = [bool(pending.get('won', {}).get(w, False)) for w in windows]
-        settled = [bool(pending.get('settled', {}).get(w, False)) for w in windows]
+        expected = record['completed'] + 1
+        if (not windows or len(set(windows)) != len(windows)
+                or type(record.get('active_round', expected)) is not int
+                or record.get('active_round', expected) != expected
+                or not isinstance(pending, dict)):
+            raise BattleRecoveryUnsafe('组队窗口或待结算场次不一致，保留现场')
+        if pending:
+            if (type(pending.get('round')) is not int or pending['round'] != expected
+                    or any(not isinstance(pending.get(key), dict)
+                           or set(pending[key]) != set(windows)
+                           or any(type(value) is not bool for value in pending[key].values())
+                           for key in ('won', 'settled'))
+                    or any(pending['settled'][w] and not pending['won'][w] for w in windows)):
+                raise BattleRecoveryUnsafe('待结算数据与本场不符，禁止按旧记录计数')
+        won = [pending.get('won', {}).get(w, False) for w in windows]
+        settled = [pending.get('settled', {}).get(w, False) for w in windows]
         exploration_frames = [0] * len(players)
         courtyard_frames = [0] * len(players)
         while not all(settled):
@@ -650,9 +702,11 @@ class ScriptTask(EvoTask):
                         # and settlement plus the leader's post-battle prompt.
                         won[index] = True
                 returned=False
-                if (won[index] and index == 0
-                        and record.get('login_reward_evidence', {}).get('round') == record.get('active_round')):
-                    courtyard = ScriptTask.courtyard_settlement_visible(p)
+                evidence = record.get('login_reward_evidence')
+                if (won[index] and index == 0 and record.get('active_round') == expected
+                        and isinstance(evidence, dict) and type(evidence.get('round')) is int
+                        and evidence['round'] == expected):
+                    courtyard = cls.courtyard_settlement_visible(p)
                     courtyard_frames[index] = courtyard_frames[index] + 1 if courtyard else 0
                     returned = courtyard_frames[index] >= 2
                 if won[index] and p.is_in_room():
@@ -664,7 +718,7 @@ class ScriptTask(EvoTask):
                                      method='Default',keyword='',name='triple_settled_character')
                     returned=name_ocr.ocr(p.device.image).replace(' ','') == (p.expected_name or EXPECTED_NAMES[index])
                 if won[index] and index > 0 and not returned:
-                    courtyard = ScriptTask.courtyard_settlement_visible(p)
+                    courtyard = cls.courtyard_settlement_visible(p)
                     courtyard_frames[index] = courtyard_frames[index] + 1 if courtyard else 0
                     returned = courtyard_frames[index] >= 2
                 if won[index] and index > 0 and not returned:

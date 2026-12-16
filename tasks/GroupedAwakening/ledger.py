@@ -5,9 +5,7 @@ import tempfile
 import time
 from pathlib import Path
 
-
-class BattleRecoveryUnsafe(RuntimeError):
-    """An uncertain round needs reconciliation, not another automatic retry."""
+from tasks.GroupedAwakening.errors import BattleRecoveryUnsafe
 
 
 def check_cooperation_recovery(entry, cooperation):
@@ -49,15 +47,25 @@ def atomic_json_write(path, record, attempts=20):
 def finalize_settled_round(entry, windows, finished_at):
     """Credit once only when durable evidence confirms every win and settlement."""
     pending = entry.get('pending_round', {})
+    if (not windows or len(set(windows)) != len(windows)
+            or not isinstance(pending, dict)
+            or type(entry.get('completed')) is not int or entry['completed'] < 0
+            or type(entry.get('target')) is not int
+            or type(entry.get('active_round')) is not int
+            or type(pending.get('round')) is not int
+            or not isinstance(entry.get('rounds'), list)):
+        return False
     expected_round = entry['completed'] + 1
-    if (entry.get('recovery_identity_required') or not entry.get('battle_in_progress') or entry.get('battle_phase') != 'fighting'
+    if (entry.get('recovery_identity_required') or entry.get('battle_in_progress') is not True
+            or entry.get('battle_phase') != 'fighting'
             or entry.get('active_round') != expected_round
             or pending.get('round') != expected_round
             or expected_round > entry['target']):
         return False
     for field in ('won', 'settled'):
         evidence = pending.get(field, {})
-        if set(evidence) != set(windows) or not all(evidence[w] is True for w in windows):
+        if (not isinstance(evidence, dict) or set(evidence) != set(windows)
+                or not all(evidence[w] is True for w in windows)):
             return False
     entry['completed'] = expected_round
     entry['rounds'].append({'round': expected_round, 'all_won': True,

@@ -23,7 +23,12 @@ from tasks.FindJade.script_task import ScriptTask as FindJadeTask
 from tasks.GuildQuickParticipation.policy import SUPPORT_CHARACTERS, SERVER
 import importlib
 import tasks.TripleAwakening.script_task as _triple_module
-importlib.reload(_triple_module)
+if __name__ == 'script_task':
+    from tasks.Component.GeneralRoom import general_room
+    from tasks.EvoZone import script_task as evo
+    importlib.reload(general_room)
+    importlib.reload(evo)
+    importlib.reload(_triple_module)
 from tasks.TripleAwakening.script_task import (ScriptTask as TeamTask, Participant,
                                                  TeamBattleFailed, WINDOWS, MANAGER)
 from tasks.TripleAwakening.device import TeamDevice

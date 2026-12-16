@@ -21,7 +21,7 @@ def validate_profiles(mentor, apprentice):
     a = apprentice.script.device
     if (m.serial, m.handle, m.emulatorinfo_name) != ('127.0.0.1:16384', 'MuMu安卓设备', 'MuMuPlayer-15.0-0'):
         raise ValueError('师父设备绑定不匹配')
-    if (a.serial, a.handle) != ('127.0.0.1:16448', 'MuMu安卓设备-1-1'):
+    if (a.serial, a.handle, a.emulatorinfo_name) != ('127.0.0.1:16416', 'MuMu安卓设备-1', 'MuMuPlayer-15.0-1'):
         raise ValueError('徒弟设备绑定不匹配')
     if m.serial == a.serial or m.handle == a.handle:
         raise ValueError('两个角色绑定到同一台设备')
