@@ -1,20 +1,19 @@
 import json
 from pathlib import Path
+from module.config.atomicwrites import atomic_write
 
 
 class Addition:
+    @staticmethod
+    def _local_labels(locale):
+        path = Path.cwd() / 'assets' / 'i18n' / f'{locale}.json'
+        if not path.is_file():
+            return {}
+        return json.loads(path.read_text(encoding='utf-8'))
+
     @classmethod
     def load_additions(cls) -> dict:
-        result = {}
-        files: str = ['en-US', 'zh-CN']
-        for file in files:
-            file_path = Path.cwd() / 'assets' / 'i18n' / f'{file}.json'
-            result[file] = {}
-            if not file_path.exists():
-                continue
-            with open(str(file_path), 'r', encoding='utf-8') as f:
-                result[file] = json.load(f)
-        return result
+        return {locale: cls._local_labels(locale) for locale in ('en-US', 'zh-CN')}
 
 
 class I18n(Addition):
@@ -27,17 +26,17 @@ class I18n(Addition):
 
     @classmethod
     def save_zh_cn(cls, data) -> None:
-        I18n.file_zh_cn.parent.mkdir(parents=True, exist_ok=True)
-        with open(str(I18n.file_zh_cn), 'w', encoding='utf-8') as f:
-            s = json.dumps(data, indent=2, ensure_ascii=False, sort_keys=False, default=str)
-            f.write(s)
+        cls.file_zh_cn.parent.mkdir(parents=True, exist_ok=True)
+        labels = {**cls._local_labels('zh-CN'), **data}
+        with atomic_write(cls.file_zh_cn, overwrite=True, encoding='utf-8') as f:
+            json.dump(labels, f, indent=2, ensure_ascii=False, default=str)
 
     @classmethod
     def load_zh_cn(cls) -> dict:
-        if not I18n.file_zh_cn.exists():
-            return {}
-        with open(str(I18n.file_zh_cn), 'r', encoding='utf-8') as f:
-            return json.load(f)
+        labels = cls._local_labels('zh-CN')
+        if cls.file_zh_cn.is_file():
+            labels.update(json.loads(cls.file_zh_cn.read_text(encoding='utf-8')))
+        return labels
 
 
 if __name__ == '__main__':
