@@ -4,6 +4,8 @@
 import os
 import json
 import yaml
+from contextlib import contextmanager
+from threading import local
 
 from filelock import FileLock
 from datetime import datetime, timedelta, timezone, time
@@ -30,6 +32,26 @@ def filepath_argument(filename):
     return f'./module/config/argument/{filename}.yaml'
 
 
+_held_config_locks = local()
+
+
+@contextmanager
+def config_file_lock(file):
+    """Keep the same FileLock instance for nested reads/writes in one thread."""
+    path = os.path.normcase(os.path.abspath(file))
+    locks = vars(_held_config_locks)
+    if path in locks:
+        with locks[path]:
+            yield
+        return
+    with FileLock(f"{file}.lock") as lock:
+        locks[path] = lock
+        try:
+            yield
+        finally:
+            del locks[path]
+
+
 def read_file(file: str):
     """
     Read a file, support both .yaml and .json format.
@@ -49,7 +71,7 @@ def read_file(file: str):
         return {}
 
     _, ext = os.path.splitext(file)
-    lock = FileLock(f"{file}.lock")
+    lock = config_file_lock(file)
     with lock:
         logger.debug(f'read: {file}')
         if ext == '.yaml':
@@ -82,7 +104,7 @@ def write_file(file: str, data):
         os.mkdir(folder)
 
     _, ext = os.path.splitext(file)
-    lock = FileLock(f"{file}.lock")
+    lock = config_file_lock(file)
     with lock:
         logger.debug(f'write: {file}')
         if ext == '.yaml':

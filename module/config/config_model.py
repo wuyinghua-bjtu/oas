@@ -368,13 +368,69 @@ class ConfigModel(ConfigBase):
 
         return result
 
+    @staticmethod
+    def _gui_target(section, task_model, group):
+        name, _, number = group.rpartition('_')
+        items = getattr(task_model, name, None)
+        if not number.isdecimal() or not isinstance(items, list):
+            return section.setdefault(group, {})
+
+        # Repeatable groups are displayed in validated order. In older
+        # profiles they can be stored in a list or in sparse numbered keys.
+        index = int(number) - 1
+        rows = section.get(name, [])
+        if index < len(rows):
+            return rows[index]
+        numbered = [key for key in section if key.startswith(name + '_')
+                    and key[len(name)+1:].isdecimal()]
+        if name in section and not numbered:
+            while len(rows) <= index:
+                rows.append({})
+            return rows[index]
+
+        item_type = type(items[index])
+        ordered = sorted(numbered, key=lambda key: not item_type(**section[key]).is_valid())
+        offset = index - len(rows)
+        if offset < len(ordered):
+            return section[ordered[offset]]
+        suffix = max((int(k[len(name)+1:]) for k in numbered), default=0) + 1
+        return section.setdefault(f'{name}_{suffix}', {})
+
+    def _save_gui_argument(self, task, group, argument):
+        """Merge a single edit into the latest file without resetting other tasks."""
+        path = Path.cwd() / 'config' / f'{self.config_name}.json'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        task_model = getattr(self, task)
+        with config_file_lock(path):
+            data = self.read_json(self.config_name)
+            if not data:
+                data = self.model_dump()
+            else:
+                target = self._gui_target(data.setdefault(task, {}), task_model, group)
+                target[argument] = task_model.model_dump()[group][argument]
+            self.write_json(self.config_name, data)
+
     def script_set_arg(self, task: str, group: str, argument: str, value) -> bool:
         # 验证参数
         task = convert_to_underscore(task)
         group = convert_to_underscore(group)
         argument = convert_to_underscore(argument)
 
-        # pandtic验证
+        task_object = getattr(self, task, None)
+        if not isinstance(task_object, BaseModel):
+            return False
+        group_object = getattr(task_object, group, None)
+        if group_object is None:
+            name, _, number = group.rpartition('_')
+            items = getattr(task_object, name, None)
+            if not (isinstance(items, list) and number.isdecimal() and 1 <= int(number) <= len(items)):
+                return False
+            group_object = items[int(number) - 1]
+        if not isinstance(group_object, BaseModel) or argument not in type(group_object).model_fields:
+            return False
+
+        original = getattr(group_object, argument)
+        raw_value = value
         if isinstance(value, str) and len(value) == 8:
             try:
                 value = datetime.strptime(value, '%H:%M:%S').time()
@@ -396,37 +452,29 @@ class ConfigModel(ConfigBase):
         if isinstance(value, str) and value == 'false':
             value = False
 
-        task_object = getattr(self, task, None)
-        group_object = getattr(task_object, group, None)
-        if group_object is None:  # deal list
-            matchs = re.findall(r'\d+', group)
-            index = int(matchs[-1]) - 1 if matchs else None
-            task_object_list = list(dict(task_object))
-            for k, v in dict(task_object).items():
-                if k not in group:
-                    continue
-                group_object = v[index] if group_object is None else None
-        argument_object = getattr(group_object, argument, None)
-
-        if argument_object is None:
-            logger.error(f'Set arg {task}.{group}.{argument}.{value} failed')
-            return False
+        if type(group_object).model_fields[argument].annotation is str:
+            value = raw_value
 
         # XXX temp implementation to enable oasx control the datetime configuration globally rather than a single task
         if task == "restart" and group == "task_config" and argument == "reset_task_datetime_enable" and value == True:
             date_time = self.restart.task_config.reset_task_datetime
             logger.info(f"reset_task_datetime={date_time}")
             self.reset_datetime_for_all_enabled_tasks(date_time)
+            group_object = self.restart.task_config
 
         # 设置参数
         try:
             setattr(group_object, argument, value)
-            logger.info(f'Set arg {self.config_name}.{task}.{group}.{argument}.{value}')
-            self.save()  # 我是没有想到什么方法可以使得属性改变自动保存的
+            self._save_gui_argument(task, group, argument)
+            logger.info(f'Set arg {self.config_name}.{task}.{group}.{argument}')
             return True
         except ValidationError as e:
+            setattr(group_object, argument, original)
             logger.error(e)
             return False
+        except Exception:
+            setattr(group_object, argument, original)
+            raise
 
     def copy_script_task(self, task_name: str, source_task: BaseModel) -> bool:
         model_task_name = convert_to_underscore(task_name)
