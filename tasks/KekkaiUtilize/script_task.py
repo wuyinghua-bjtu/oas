@@ -109,60 +109,35 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
                 logger.warning(f'第[{i}]次检查寮收获寮收获,失败')
             self.ui_goto(page_main)
 
+    def _defer_foster(self, reason):
+        logger.warning('Foster status unresolved: %s', reason)
+        self.set_next_run(task='KekkaiUtilize', finish=True, server=False,
+                          target=datetime.now() + timedelta(minutes=3))
+        raise TaskEnd(reason)
+
     def check_utilize_add(self):
         con = self.config.kekkai_utilize.utilize_config
-        while 1:
-            # 无论收不收到菜，都会进入看看至少看一眼时间还剩多少
-            time.sleep(0.5)
-            # 进入育成界面
-            self.realm_goto_grown()
-            self.screenshot()
-
-            remaining = self._verify_foster_timer()
-            if remaining:
-                self.set_next_run(task='KekkaiUtilize', target=datetime.now() + remaining)
-                return
-            # A missing OCR result is not evidence that the outgoing slot is
-            # empty. Only enter friend selection from a fresh, confirmed plus.
-            self.screenshot()
-            if not (self.appear(self.I_RS_RECORDS_SHIKI)
-                    and self.appear(self.I_UTILIZE_ADD)):
-                retry_at = datetime.now() + timedelta(minutes=3)
-                logger.warning('Own foster state remains unknown; defer until %s', retry_at)
-                self.device.save_screenshot(genre='kekkai_foster_unconfirmed', interval=0)
-                self.set_next_run(task='KekkaiUtilize', finish=True, server=False,
-                                  target=retry_at)
-                raise TaskEnd('Own foster state unconfirmed; retry in 3 minutes')
-            if not self.grown_goto_utilize():
-                logger.info('Utilize failed, exit')
-                continue
-            # 开始执行寄养
-            if self.run_utilize(con.select_friend_list, con.shikigami_class, con.shikigami_order):
-                remaining = self._verified_foster_remaining
-                self.set_next_run(task='KekkaiUtilize', target=datetime.now() + remaining)
-                logger.info('Foster placement completed and verified; KekkaiUtilize may end')
-                return
-            else:
-                if not self.back_realm():
-                    self.set_next_run(task='KekkaiUtilize',
-                                      target=datetime.now() + timedelta(minutes=3))
-                    raise TaskEnd('Foster return unconfirmed; retry in 3 minutes')
-                if self._utilize_retry_delay:
-                    if con.target_friend_names.strip():
-                        logger.warning('Specified friend search incomplete; retry search in 3 minutes')
-                        self.push_notify(content='指定好友搜索未完成或未找到可用卡，3分钟后只重试搜索')
-                    else:
-                        logger.warning('No four-star or better foster card; retry in 3 minutes')
-                        self.push_notify(content='前十位没有四星以上太鼓或斗鱼，3分钟后继续重扫')
-                    # Keep this task active so lower-priority tasks cannot run
-                    # before foster placement has been verified.
-                    time.sleep(self._utilize_retry_delay)
-                # A failed confirmation/card claim can return as far as the
-                # courtyard. Normalize every retry through the normal page
-                # graph instead of assuming we are still inside the realm.
-                self.ui_get_current_page()
-                self._goto_guild_or_retry()
-                self.goto_realm()
+        self.realm_goto_grown()
+        self.screenshot()
+        remaining = self._verify_foster_timer()
+        if remaining:
+            self.set_next_run(task='KekkaiUtilize', target=datetime.now() + remaining)
+            return
+        self.screenshot()
+        if not (self.appear(self.I_RS_RECORDS_SHIKI) and self.appear(self.I_UTILIZE_ADD)):
+            self.device.save_screenshot(genre='kekkai_foster_unconfirmed', interval=0)
+            self._defer_foster('Own foster slot is unconfirmed')
+        named = bool((con.target_friend_names or '').strip())
+        opened = self._open_named_foster_list() if named else self.grown_goto_utilize()
+        if not opened:
+            self._defer_foster('Friend list did not open')
+        if not self.run_utilize(con.select_friend_list, con.shikigami_class, con.shikigami_order):
+            self.back_realm()
+            if self._utilize_retry_delay and not named:
+                self.push_notify(content='前十位没有四星以上太鼓或斗鱼，3分钟后继续重扫')
+            self._defer_foster('Placement unverified; recheck own timer before trying again')
+        self.set_next_run(task='KekkaiUtilize', target=datetime.now() + self._verified_foster_remaining)
+        logger.info('Foster placement completed and verified')
 
     def _read_active_foster_timer(self):
         """Read only the rightmost outgoing (我的寄养) slot on growth pages."""
@@ -314,7 +289,8 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
         从寮的主界面进入寮结界
         :return:
         """
-        while 1:
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
             self.screenshot()
             if self.appear(self.I_REALM_SHIN):
                 break
@@ -324,6 +300,10 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
                 continue
             if self.appear_then_click(self.I_GUILD_REALM, interval=1):
                 continue
+
+        else:
+            from module.exception import GamePageUnknownError
+            raise GamePageUnknownError('Guild realm did not open within 30 seconds')
 
     def check_box_ap_or_exp(self, ap_enable: bool = True, exp_enable: bool = True, exp_waste: bool = True) -> bool:
         """
@@ -514,6 +494,63 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
                     entrance_clicks += 1
             time.sleep(0.5)
         logger.info('Enter utilize')
+        return True
+
+    def _open_named_foster_list(self):
+        """Use the observed intermediate realm for configured friends only."""
+        stage = 0
+        stage_changed_at = time.monotonic()
+        wait_timer = Timer(30).start()
+        while 1:
+            self.screenshot()
+
+            # The refreshed friend-list UI opens without a friend selected, so
+            # the legacy "enter realm" button is not visible yet.  Treat the
+            # server tabs as page-ready markers as well.
+            if (self.appear(self.I_U_ENTER_REALM)
+                    or self.appear(self.I_UTILIZE_FRIEND_GROUP)
+                    or self.appear(self.I_UTILIZE_ZONES_GROUP)):
+                break
+            if wait_timer.reached():
+                return False
+            if stage == 0 and self.appear(self.I_UTILIZE_ADD) and self.appear(self.I_RS_RECORDS_SHIKI):
+                # Enter the selected friend's realm first.
+                self.device.click(866, 83, control_name='FRIEND_UTILIZE_ENTRANCE')
+                stage = 1
+                stage_changed_at = time.monotonic()
+                continue
+            if stage == 1 and time.monotonic() - stage_changed_at >= 2.0:
+                # The refreshed UI inserts the friend's realm overview.
+                # Realm skins move the growth sign, so use its detected center
+                # instead of a fixed coordinate.
+                if self.appear_then_click_multi_scale(self.I_SHI_GROWN, interval=1):
+                    stage = 2
+                    stage_changed_at = time.monotonic()
+                    continue
+            if (stage == 2 and time.monotonic() - stage_changed_at >= 1.0
+                    and self.appear(self.I_UTILIZE_ADD)):
+                # On the friend's growth page, "+" opens the foster list.
+                self.device.click(1186, 88, control_name=self.I_UTILIZE_ADD.name)
+                stage = 3
+                stage_changed_at = time.monotonic()
+                continue
+            if stage == 3 and time.monotonic() - stage_changed_at >= 2.0:
+                if self._foster_panel_visible():
+                    break
+            time.sleep(0.5)
+        logger.info('Enter utilize')
+        return True
+
+    def _foster_panel_visible(self):
+        if not (self.appear(self.I_UTILIZE_FRIEND_GROUP)
+                or self.appear(self.I_UTILIZE_ZONES_GROUP)):
+            title = self._friend_search_text((200, 85, 430, 80))
+            panel = self._friend_search_text((200, 155, 1030, 470))
+            if not ('好友' in title and '跨区' in title
+                    and ('进入好友结界寄养式神' in panel
+                         or ('结界卡' in panel
+                             and any(label in panel for label in ('式神经验', '体力+', '进入结界'))))):
+                return False
         return True
 
     def _reset_friend_list_to_top(self) -> bool:
@@ -982,16 +1019,12 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
         # checking the decreasing timer.
         logger.info('Foster confirmation closed; return to own realm for verification')
         if not self.back_realm():
-            self._utilize_retry_delay = 180
-            return False
-        self.screenshot()
-        if not self.appear(self.I_RS_RECORDS_SHIKI):
-            if not (self.appear(self.I_REALM_SHIN)
-                    or self.appear_multi_scale(self.I_SHI_DEFENSE)):
-                self.ui_get_current_page()
-                self._goto_guild_or_retry()
-                self.goto_realm()
-            self.realm_goto_grown()
+            self._defer_foster('Return after foster placement unconfirmed')
+        self.ui_get_current_page()
+        if not self.ui_goto(page_guild):
+            self._defer_foster('Guild return after placement unconfirmed')
+        self.goto_realm()
+        self.realm_goto_grown()
         self.screenshot()
         remaining = self._verify_foster_timer(confirmed_placement=True)
         if not remaining:

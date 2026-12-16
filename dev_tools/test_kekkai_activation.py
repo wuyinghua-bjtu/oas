@@ -26,6 +26,15 @@ FIXTURE = Path(__file__).parent / 'fixtures' / 'activation_empty_gray.png'
 
 
 class ActivationStateTests(unittest.TestCase):
+    def test_max_level_check_uses_inherited_growth_signature(self):
+        task = object.__new__(ScriptTask)
+        def enter_growth(*, task):
+            self.assertEqual(task, 'KekkaiActivation')
+            raise TaskEnd('growth checkpoint')
+        task.realm_goto_grown = enter_growth
+        with self.assertRaises(TaskEnd):
+            task.check_max_lv()
+
     def task(self, visible=()):
         task = object.__new__(ScriptTask)
         task.device = SimpleNamespace(image=object(), save_screenshot=Mock())

@@ -321,10 +321,17 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RyouToppaAssets):
             if self._run_attack_limit is None:
                 self._run_attack_limit = self.config.ryou_toppa.raid_config.limit_count
             return True
-        self.wait_until_appear(self.I_TOPPA_RECORD)
-        self.screenshot()
-        cu, res, total = self.O_NUMBER.ocr(self.device.image)
-        if cu == 0 and cu + res == total:
+        for _ in range(3):
+            self.screenshot()
+            if not self.appear(self.I_TOPPA_RECORD, threshold=0.8):
+                continue
+            cu, res, total = self.O_NUMBER.ocr(self.device.image)
+            if total > 0 and 0 <= cu <= total and cu + res == total:
+                break
+        else:
+            logger.warning('Cannot verify remaining raid chances; defer without attacking')
+            return False
+        if cu == 0:
             logger.warning(f'Execute round failed, no ticket')
             return False
         if self._run_attack_limit is None:
