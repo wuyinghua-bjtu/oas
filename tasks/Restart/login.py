@@ -29,6 +29,8 @@ class LoginHandler(BaseTask, RestartAssets, GameUiAssets, GeneralBuffAssets):
         """
         logger.hr('App login')
         self.device.stuck_record_add('LOGIN_CHECK')
+        from tasks.GameUi.login_page import LoginOverlay
+        overlay = LoginOverlay()
 
         confirm_timer = Timer(1.5, count=2).start()
         orientation_timer = Timer(10)
@@ -57,6 +59,12 @@ class LoginHandler(BaseTask, RestartAssets, GameUiAssets, GeneralBuffAssets):
                 wait_seconds = min(5 * session_retry_count, 60)
                 logger.warning('Session lost during login; retry login in %ss', wait_seconds)
                 time.sleep(wait_seconds)
+                continue
+            if overlay.handle(self.device):
+                login_success = False
+                confirm_timer.reset()
+                black_screen_count = 0
+                time.sleep(1)
                 continue
             if self.device.last_screenshot_black:
                 black_screen_count += 1

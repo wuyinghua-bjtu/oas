@@ -125,6 +125,7 @@ class ScriptTask(GameUi, SwitchSoul, MoonSea):
             self.device.click(int(center_x), int(center_y), control_name='six_realms_entry_label')
             sleep(2)
             deadline = clock.monotonic() + 30
+            source_frames = 0
             while clock.monotonic() < deadline:
                 self.screenshot()
                 if self.appear(self.I_CHECK_SIX_GATES):
@@ -136,9 +137,15 @@ class ScriptTask(GameUi, SwitchSoul, MoonSea):
                        for row in title_reader.detect_and_ocr(self.device.image)):
                     logger.info('SixRealms entry confirmed by title after transition')
                     return
-                if self.appear(self.I_CHECK_EXPLORATION):
+                # A stale map frame often precedes the loading illustration.
+                # One frame must not end the wait or trigger a second tap.
+                source_frames = source_frames + 1 if self.appear(self.I_CHECK_EXPLORATION) else 0
+                if source_frames >= 3:
                     break
                 sleep(0.5)
+            else:
+                # The destination is unknown. Do not start a fresh click budget.
+                break
         self.screenshot()
         if not self.appear(self.I_CHECK_SIX_GATES):
             raise GameStuckError('六道之门入口未确认，不能开始月之海流程')
