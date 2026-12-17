@@ -68,9 +68,12 @@ class SoulsRewardTests(unittest.TestCase):
     def test_unknown_switch_page_recovers_identity_before_retry(self):
         task = SimpleNamespace(read_identity=Mock(return_value='TestApprentice'))
         account = SimpleNamespace(character='TestApprentice')
-        with patch('tasks.Mentorship.script_task.FindJade.switch_support_account',
+        with patch('tasks.Mentorship.script_task.GotoMain') as navigation, \
+                patch('tasks.Mentorship.script_task.FindJade.switch_support_account',
                    side_effect=GamePageUnknownError) as switch:
             self.assertTrue(ScriptTask.switch_apprentice(task, Mock(), Mock(), account))
+        navigation.return_value._cancel_exit_dialog.assert_called_once()
+        task.read_identity.assert_called_once()
         switch.assert_called_once()
 
 

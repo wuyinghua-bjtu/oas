@@ -1,4 +1,5 @@
 import unittest
+import tempfile
 from module.config.local_values import local_text
 from pathlib import Path
 import cv2
@@ -10,12 +11,15 @@ from tasks.Mentorship.vision import detect
 class Device:
     def __init__(self, image): self.image, self.clicks = image, []
     def screenshot(self): pass
+    def save_screenshot(self, **kwargs): pass
     def click(self, *args, **kwargs): self.clicks.append(args)
 
 
 class GuardianDeviceTests(unittest.TestCase):
     def image(self, name):
-        p = Path(r'C:\Users\wyh\AppData\Local\Temp') / name
+        p = Path(tempfile.gettempdir()) / name
+        if not p.is_file():
+            self.skipTest('Local recording unavailable: ' + name)
         return cv2.cvtColor(cv2.imread(str(p)), cv2.COLOR_BGR2RGB)
 
     def test_entry_and_player_page_are_distinct(self):

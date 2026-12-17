@@ -380,9 +380,11 @@ class Script:
             if retry_command:
                 retry_task = next((pending for pending in self.config.pending_task
                                    if pending.command == retry_command), None)
-                if retry_task is not None:
+                if retry_task is not None and task.command == retry_command:
                     task = retry_task
                     logger.info('Resume recovered `%s` before unrelated scheduled tasks', retry_command)
+                elif retry_task is not None:
+                    logger.info('Recovered `%s` yields to scheduled `%s`; recovery-queue-order-v3', retry_command, task.command)
             self.config.task = task
             if self.state_queue:
                 self.state_queue.put({"schedule": self.config.get_schedule_data()})

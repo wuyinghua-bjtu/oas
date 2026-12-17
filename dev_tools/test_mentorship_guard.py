@@ -1,11 +1,14 @@
 import unittest
+import tempfile
 from module.config.local_values import local_text
 from pathlib import Path
 import cv2
 from tasks.Mentorship.guard import GuardAction, decide_guard_invite, decide_guard_ready
 
-ROOT=Path(r'C:\Users\wyh\AppData\Local\Temp')
+ROOT=Path(tempfile.gettempdir())
 def image(name):
+    if not (ROOT / name).is_file():
+        raise unittest.SkipTest('Local recording unavailable: ' + name)
     return cv2.cvtColor(cv2.imread(str(ROOT / name)), cv2.COLOR_BGR2RGB)
 
 class GuardTests(unittest.TestCase):

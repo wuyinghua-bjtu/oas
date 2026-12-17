@@ -82,12 +82,13 @@ class SenderBoardTests(unittest.TestCase):
             black_gold_skin=True, sender_challenge_tickets=Mock(return_value=1),
             I_TRACE_ENABLE='board', I_TRACE_DISABLE='board2',
             sender_routes=Mock(return_value=[(0,'第七章',7,'go','探索')]), explore=Mock(),
-            challenge=Mock(), secret=Mock(), sender_soul=Mock())
+            challenge=Mock(), secret=Mock(), sender_soul=Mock(), sender_fragment=Mock())
         for n in range(1,5):
             setattr(task, f'I_GOTO_{n}', f'go{n}')
         task.appear = Mock(side_effect=lambda marker: marker == 'board' or
                            (marker.startswith('go') and bool(device.click.call_count)))
-        with patch.object(sender,'sleep'):
+        with patch.object(sender,'sleep'), patch.object(sender, 'RuleOcr') as reader:
+            reader.return_value.detect_and_ocr.return_value = []
             sender.finish_sender_cooperation(task)
         device.click.assert_called_once_with(220,230,control_name='findjade_sender_detail')
         task.sender_routes.assert_called_once_with('frame',1)

@@ -151,7 +151,8 @@ class ScriptTask(BaseTask):
                     raise RuntimeError('无法离开妖气探索')
                 actual = self.read_identity(player, devices[index])
                 if index == 0 and actual is None and player.ui_page_appear(page_login):
-                    LoginHandler(configs[index], devices[index])._app_handle_login()
+                    LoginHandler(configs[index], devices[index]).login_with_deadline(
+                        timeout=120, label='mentorship')
                     actual = self.read_identity(player, devices[index], recover_game=False)
                 if index == 1 and actual != expected:
                     player.step('切换指定徒弟', 300)
@@ -278,7 +279,8 @@ class ScriptTask(BaseTask):
                     AppControl.app_stop(device)
                     AppControl.app_start(device)
                     game_relaunches += 1
-                    LoginHandler(player.config, device)._app_handle_login()
+                    LoginHandler(player.config, device).login_with_deadline(
+                        timeout=120, label='mentorship')
                     continue
                 device.screenshot()
                 for reward_attempt in range(4):

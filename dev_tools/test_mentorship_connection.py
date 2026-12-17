@@ -52,7 +52,7 @@ class ConnectionTests(unittest.TestCase):
             self.assertIsNone(ScriptTask.read_identity(Mock(), player, device))
         start.assert_called_once_with(device)
         stop.assert_called_once_with(device)
-        login.return_value._app_handle_login.assert_called_once()
+        login.return_value.login_with_deadline.assert_called_once_with(timeout=120, label='mentorship')
         device.emulator_stop.assert_not_called()
         device.emulator_start.assert_not_called()
         player.nickname.assert_not_called()

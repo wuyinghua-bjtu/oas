@@ -7,7 +7,7 @@ from script import Script
 
 
 class FindJadeRecoveryPriorityTests(unittest.TestCase):
-    def test_recovered_findjade_resumes_before_unrelated_pending_task(self):
+    def test_recovered_findjade_preserves_scheduler_order_for_equal_due_times(self):
         runner = object.__new__(Script)
         runner.config = Mock()
         due = datetime.now() - timedelta(minutes=1)
@@ -18,9 +18,12 @@ class FindJadeRecoveryPriorityTests(unittest.TestCase):
         runner.state_queue = None
         runner._try_acquire_queue_token = Mock(return_value=True)
         runner._recovered_task_retry = 'FindJade'
+        self.assertEqual(runner.get_next_task(), 'GuildQuickParticipation')
+        self.assertIs(runner.config.task, guild)
+        self.assertNotIn('_recovered_task_retry', runner.__dict__)
+        runner.config.get_next.return_value = jade
         self.assertEqual(runner.get_next_task(), 'FindJade')
         self.assertIs(runner.config.task, jade)
-        self.assertNotIn('_recovered_task_retry', runner.__dict__)
 
     def test_disabled_retry_does_not_override_scheduler(self):
         runner = object.__new__(Script)
@@ -36,6 +39,7 @@ class FindJadeRecoveryPriorityTests(unittest.TestCase):
 
     def test_recovery_keeps_failure_budget_and_queues_findjade(self):
         runner = object.__new__(Script)
+        runner.config_name = 'test'
         runner.config = Mock()
         runner.config.script.error.handle_error = True
         runner.exception_handler = Mock()

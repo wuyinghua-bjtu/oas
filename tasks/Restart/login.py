@@ -16,6 +16,37 @@ import time
 class LoginHandler(BaseTask, RestartAssets, GameUiAssets, GeneralBuffAssets):
     character: str
 
+    def _run_login_bounded(self, runner, timeout, label):
+        """Run a login loop with a hard wall-clock bound.
+
+        The login loops retry session loss and black frames with no total
+        limit, so a stuck window capture would otherwise block the scheduler
+        forever. Every poll goes through ``screenshot``; checking the deadline
+        there turns a hang into GameStuckError, which the shared recovery path
+        already handles.
+        """
+        original = self.screenshot
+        deadline = time.monotonic() + timeout
+
+        def bounded_screenshot():
+            if time.monotonic() >= deadline:
+                raise GameStuckError(f'{label} login exceeded {timeout} seconds')
+            return original()
+
+        self.screenshot = bounded_screenshot
+        try:
+            return runner()
+        finally:
+            self.screenshot = original
+
+    def login_with_deadline(self, timeout=180, label='login'):
+        """Non-harvest login with a total time bound."""
+        return self._run_login_bounded(self._app_handle_login, timeout, label)
+
+    def app_login_with_deadline(self, timeout=600, label='login'):
+        """Harvest login with a total time bound; it may restart the client."""
+        return self._run_login_bounded(self.app_handle_login, timeout, label)
+
     def __init__(self, *wargs, **kwargs):
         super().__init__(*wargs, **kwargs)
         self.character = self.config.restart.login_character_config.character

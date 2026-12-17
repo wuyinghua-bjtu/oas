@@ -9,6 +9,8 @@ from tasks.Mentorship.identity import normal_rooms_have_pair
 
 def image(name):
     path = os.path.join(os.environ['TEMP'], name)
+    if not os.path.isfile(path):
+        raise unittest.SkipTest('Local recording unavailable: ' + name)
     data = cv2.imdecode(np.fromfile(path, np.uint8), cv2.IMREAD_COLOR)
     return cv2.cvtColor(data, cv2.COLOR_BGR2RGB)
 

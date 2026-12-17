@@ -80,6 +80,7 @@ class FailureReportTests(unittest.TestCase):
 class RecoveryBudgetTests(unittest.TestCase):
     def runner(self):
         obj = object.__new__(Script)
+        obj.config_name = 'test'
         obj.config = Mock()
         obj.config.script.error.handle_error = True
         obj.device = Mock()

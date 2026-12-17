@@ -68,13 +68,14 @@ class GroupedEntryNavigationTests(unittest.TestCase):
         source = Path(__file__).resolve().parents[1] / 'tasks/GroupedAwakening/script_task.py'
         tree = ast.parse(source.read_text(encoding='utf-8'))
         loop = next(node for node in ast.walk(tree) if isinstance(node, ast.For)
-                    and any(isinstance(child, ast.Constant) and isinstance(child.value, str)
-                            and child.value.startswith('首场取消阵容锁定 ')
+                    and any(isinstance(child, ast.Call) and isinstance(child.func, ast.Attribute)
+                            and child.func.attr == 'check_lock'
+                            and getattr(child.func.value, 'id', '') == 'participant'
                             for child in ast.walk(node))
                     and isinstance(node.target, ast.Name) and node.target.id == 'participant')
         module = ast.fix_missing_locations(ast.Module(body=[loop], type_ignores=[]))
         exec(compile(module, str(source), 'exec'), {
-            'active': [participant], 'page_exploration': page_exploration,
+            'active': [participant], 'group_index': 0, 'page_exploration': page_exploration,
             'page_awake_zones': page_awake_zones, 'Layer': Layer,
             'GameStuckError': GameStuckError,
         })
@@ -86,6 +87,14 @@ class GroupedEntryNavigationTests(unittest.TestCase):
                          [page_exploration, page_awake_zones])
         participant.evozone_enter.assert_called_once()
         participant.check_lock.assert_called_once_with(False)
+
+    def test_wrong_floor_never_unlocks(self):
+        participant = Mock(expected_name='test')
+        participant.check_layer.return_value = False
+        with self.assertRaises(GameStuckError):
+            self.run_entry(participant)
+        participant.check_layer.assert_called_once_with(Layer.TEN)
+        participant.check_lock.assert_not_called()
 
     def test_failed_navigation_never_enters_or_unlocks(self):
         for results in ([False], [True, False]):
