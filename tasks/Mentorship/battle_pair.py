@@ -1,7 +1,7 @@
 """Bounded two-device battle handling for the mentorship task."""
 from module.config.local_values import local_text
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from tasks.Component.GeneralBattle.assets import GeneralBattleAssets as Battle
 from tasks.Component.GeneralInvite.assets import GeneralInviteAssets as Invite
@@ -9,8 +9,44 @@ from tasks.GameUi.assets import GameUiAssets as Game
 from tasks.ExperienceYoukai.assets import ExperienceYoukaiAssets as Experience
 from tasks.GoldYoukai.assets import GoldYoukaiAssets as Gold
 from module.atom.ocr import RuleOcr
+from module.exception import GameStuckError
+from module.logger import logger
 from .vision import detect
 from .settlement import dismiss_phone_binding
+
+
+FEATURE_RECOVERY_VERSION = 'mentorship-feature-notice-v1'
+
+
+@dataclass
+class FeatureNotice:
+    """Bound retries per device even if an OCR frame intermittently misses the notice."""
+    attempts: int = 0
+
+    @staticmethod
+    def visible(words):
+        text = ''.join(words.split())
+        # The feature name is often absent from an otherwise clear frame.
+        return ('点击空白处关闭' in text
+                and ('新功能开启' in text or ('同心队' in text and '新功能' in text))
+                and not any(label in text for label in ('确认', '确定', '取消', '购买', '挑战', '领取')))
+
+    def dismiss(self, device, reader):
+        """Recheck an observed notice before tapping. Discard the caller's frame."""
+        def recheck(delay):
+            time.sleep(delay)
+            device.screenshot()
+            return self.visible(''.join(row.ocr_text for row in reader.detect_and_ocr(device.image)))
+
+        # Require a second fresh reading before each tap, including a missed tap.
+        while recheck(.4):
+            if self.attempts >= 2:
+                raise GameStuckError('师徒新功能开启提示两次关闭后仍在，保留当前进度')
+            self.attempts += 1
+            logger.info('师徒新功能开启提示已核实，关闭提示 (%s/2)', self.attempts)
+            device.click(900, 600, control_name='mentorship_close_new_feature')
+            if not recheck(1.2):
+                break
 
 
 def clear_verified_statistics(device, apprentice_name, timeout=12):
@@ -50,6 +86,7 @@ class _Side:
     win_seen: bool = False
     returned: bool = False
     last_action: float = 0
+    feature_notice: FeatureNotice = field(default_factory=FeatureNotice)
 
 
 class PairBattle:
@@ -89,6 +126,11 @@ class PairBattle:
             reader = RuleOcr(roi=(80, 120, 1120, 595), area=(80, 120, 1120, 595),
                              mode='Full', method='Default', keyword='', name='guardian_settlement')
             words = ''.join(row.ocr_text for row in reader.detect_and_ocr(frame)).replace(' ', '')
+            if FeatureNotice.visible(words):
+                # A template behind the overlay proves neither a win nor a return.
+                if side.win_seen:
+                    side.feature_notice.dismiss(side.device, reader)
+                return False
             if ('点击空白区域继续' in words
                     and any(title in words for title in ('伤害排名', '防害排名'))
                     and any(reward in words for reward in ('获得经验', '得经验', '获得金币'))):

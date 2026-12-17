@@ -1,6 +1,7 @@
 """Daily two-device mentorship task for OAS1."""
 from module.config.local_values import local_text
 import json
+import importlib
 import subprocess
 import time
 from datetime import datetime, timedelta
@@ -18,7 +19,11 @@ from tasks.TripleAwakening.device import TeamDevice
 from tasks.TripleAwakening.script_task import MANAGER, Participant
 from tasks.GroupedAwakening.session_guard import install_login_expiry_guard
 from tasks.FindJade.script_task import ScriptTask as FindJade
-from tasks.Mentorship.daily_device import run_verified_daily
+from tasks.Mentorship import battle_pair, daily_device
+importlib.reload(battle_pair)
+importlib.reload(daily_device)
+run_verified_daily = daily_device.run_verified_daily
+logger.info('Mentorship settlement loaded: %s', battle_pair.FEATURE_RECOVERY_VERSION)
 from tasks.Mentorship.apprentice_souls import AssistQuotaExhausted, NoAssistShikigami
 from tasks.Mentorship.navigation import leave_activity_menu
 from tasks.Mentorship.vision import detect
@@ -293,10 +298,8 @@ class ScriptTask(BaseTask):
                 reader = RuleOcr(roi=box, area=box, mode='Full', method='Default',
                                  keyword='', name='mentorship_new_feature')
                 words = ''.join(row.ocr_text for row in reader.detect_and_ocr(device.image)).replace(' ', '')
-                if all(text in words for text in ('同心队', '新功能', '点击空白处关闭')):
-                    device.click(900, 600, control_name='mentorship_close_new_feature')
-                    time.sleep(.5)
-                    device.screenshot()
+                if battle_pair.FeatureNotice.visible(words):
+                    battle_pair.FeatureNotice().dismiss(device, reader)
                 if player.ui_page_appear(page_login):
                     logger.warning(f'{name}: 游戏停在登录页，交给切号处理')
                     return None

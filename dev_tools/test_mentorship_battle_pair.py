@@ -1,6 +1,8 @@
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
-from tasks.Mentorship.battle_pair import PairBattle, Battle, Invite, Game, Experience, Gold
+from module.exception import GameStuckError
+from tasks.Mentorship.battle_pair import PairBattle, Battle, Invite, Game, Experience, Gold, FeatureNotice
 
 
 class Device:
@@ -31,6 +33,78 @@ class PairBattleTests(unittest.TestCase):
 
     def tearDown(self):
         for patcher in self.patches: patcher.stop()
+
+    @staticmethod
+    def rows(*words):
+        return [SimpleNamespace(ocr_text=word) for word in words]
+
+    @patch('tasks.Mentorship.battle_pair.time.sleep')
+    def test_unlock_after_statistics_requires_fresh_return(self, sleep):
+        pair = PairBattle(Device(), Device())
+        side = pair.apprentice
+        notice = self.rows('休索', '召', '查看缘初手札', '新功能开启', '点击空白处关闭')
+        self.reader.return_value.detect_and_ocr.side_effect = [
+            self.rows('伤害排名', '获得经验', 'LV.31 升级', '点击空白区域继续'),
+            notice, self.rows('同心队', '新功能 开启', '点击空白处 关闭'), [], []]
+        self.assertFalse(pair._advance(side))
+        self.assertTrue(side.win_seen)
+        side.device.image = {'I_CHECK_MAIN'}
+        self.assertFalse(pair._advance(side))
+        self.assertFalse(side.returned)
+        self.assertEqual(side.device.clicks, [(640, 695), (900, 600)])
+        self.assertTrue(pair._advance(side))
+        self.assertFalse(pair.mentor.returned)
+        self.assertEqual(pair.mentor.device.clicks, [])
+
+    def test_notice_is_not_battle_evidence(self):
+        pair = PairBattle(Device(), Device())
+        self.reader.return_value.detect_and_ocr.return_value = self.rows('新功能开启', '点击空白处关闭')
+        pair.apprentice.device.image = {'I_CHECK_MAIN', 'I_REWARD'}
+        self.assertFalse(pair._advance(pair.apprentice))
+        self.assertFalse(pair.apprentice.win_seen)
+        self.assertEqual(pair.apprentice.device.clicks, [])
+
+    def test_unlock_requires_both_labels_and_no_confirmation(self):
+        self.assertTrue(FeatureNotice.visible('同心队 新功能 点击空白处关闭'))
+        for words in ('新功能开启', '点击空白处关闭', '新功能开启 点击屏幕继续',
+                      '新功能开启 点击空白处关闭 确认 取消', '新功能开启 购买 点击空白处关闭'):
+            with self.subTest(words=words):
+                self.assertFalse(FeatureNotice.visible(words))
+
+    @patch('tasks.Mentorship.battle_pair.time.sleep')
+    def test_changed_frame_never_receives_stale_tap(self, sleep):
+        pair = PairBattle(Device(), Device())
+        pair.apprentice.win_seen = True
+        self.reader.return_value.detect_and_ocr.side_effect = [
+            self.rows('新功能开启', '点击空白处关闭'), self.rows('确认', '取消')]
+        self.assertFalse(pair._advance(pair.apprentice))
+        self.assertEqual(pair.apprentice.device.clicks, [])
+
+    @patch('tasks.Mentorship.battle_pair.time.sleep')
+    def test_missed_tap_rechecks_before_retry(self, sleep):
+        pair = PairBattle(Device(), Device())
+        side = pair.apprentice
+        side.win_seen = True
+        notice = self.rows('新功能开启', '点击空白处关闭')
+        self.reader.return_value.detect_and_ocr.side_effect = [notice] * 4 + [[]]
+        with patch('tasks.Mentorship.battle_pair.detect', return_value=None):
+            self.assertFalse(pair._advance(side, guardian=True))
+        self.assertEqual(side.device.clicks, [(900, 600)] * 2)
+        self.assertFalse(side.returned)
+
+    @patch('tasks.Mentorship.battle_pair.time.sleep')
+    def test_persistent_notice_stops_after_two_taps_even_with_ocr_gap(self, sleep):
+        pair = PairBattle(Device(), Device())
+        side = pair.apprentice
+        side.win_seen = True
+        notice = self.rows('新功能开启', '点击空白处关闭')
+        self.reader.return_value.detect_and_ocr.side_effect = [notice, notice, []] + [notice] * 5
+        self.assertFalse(pair._advance(side))
+        with self.assertRaisesRegex(GameStuckError, '新功能开启'):
+            pair._advance(side)
+        self.assertEqual(side.device.clicks, [(900, 600)] * 2)
+        self.assertFalse(side.returned)
+        self.assertEqual(pair.mentor.feature_notice.attempts, 0)
 
     def test_stone_requires_ready_exit_confirmation_and_return(self):
         mentor, pupil = Device(), Device()
