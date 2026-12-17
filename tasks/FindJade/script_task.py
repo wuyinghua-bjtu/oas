@@ -1,4 +1,5 @@
 import importlib
+from hashlib import sha256
 from time import sleep
 from datetime import datetime, timedelta
 
@@ -41,6 +42,7 @@ class ScriptTask(GameUi, FindJadeAssets):
         return (now - timedelta(days=1)).replace(hour=18, minute=0, second=0, microsecond=0)
 
     def run(self):
+        logger.info('FindJade report policy loaded: stage-only-report-v1')
         global SwitchAccount
         from tasks.Restart import login
         from tasks.Component.SwitchAccount import exit_game, login_account, switch_account
@@ -64,6 +66,7 @@ class ScriptTask(GameUi, FindJadeAssets):
         self.fade_conf = self.config.find_jade
         self.cooperation_report = CooperationReport(self.config.config_name)
         self.report_status = '异常结束（仅包含已识别结果）'
+        self.report_completed = False
         self.session_recovery_attempts = 0
         self.sender_recovery_attempts = {}
         try:
@@ -82,8 +85,13 @@ class ScriptTask(GameUi, FindJadeAssets):
             # Preserve partial results even when task execution raises TaskEnd
             # or an error. A notification failure must not mask the game error.
             try:
+                if not self.report_completed and self.cooperation_report.notification == '尚未推送':
+                    self.cooperation_report.notification = '本轮仅保存本地进度，未推送汇总'
                 self.cooperation_report.finish(self.report_status)
-                self.push_cooperation_report()
+                if self.report_completed:
+                    self.push_cooperation_report()
+                else:
+                    logger.info('FindJade run incomplete: saved without a final summary push')
             except Exception as error:
                 logger.exception('Failed to finalize cooperation report')
                 self.cooperation_report.notification = '汇总处理失败：' + type(error).__name__
@@ -110,19 +118,35 @@ class ScriptTask(GameUi, FindJadeAssets):
         notifier = Notifier(error.notify_config, True)
         notifier.config_name = self.config.config_name.upper()
         parts = report.messages()
+        return self.push_report_parts(report, notifier, parts, 'completed')
+
+    @staticmethod
+    def push_report_parts(report, notifier, parts, phase):
+        accepted = report.notification_parts.setdefault(phase, [])
         report.notification = '准备推送'
         report.flush()
+        sent = False
         for index, content in enumerate(parts, 1):
-            if index > 1:
-                sleep(3)
             title = '协作任务汇总' + (f'（{index}/{len(parts)}）' if len(parts) > 1 else '')
+            part_id = sha256(f'{title}\n{content}'.encode('utf-8')).hexdigest()
+            if part_id in accepted:
+                continue
+            if sent:
+                sleep(3)
             if not notifier.push(title=title, content=content):
                 report.notification = f'第 {index}/{len(parts)} 段推送失败；本地记录已保存'
                 report.flush()
                 logger.warning(report.notification)
-                return
+                return False
+            accepted.append(part_id)
+            sent = True
             report.notification = f'已提交 {index}/{len(parts)} 段；未确认微信送达'
             report.flush()
+        submitted = f'已提交 {len(parts)}/{len(parts)} 段；未确认微信送达'
+        if report.notification != submitted:
+            report.notification = submitted
+            report.flush()
+        return True
 
     def run_find_jade(self):
         scan_period = self.refresh_period(datetime.now())
@@ -294,6 +318,8 @@ class ScriptTask(GameUi, FindJadeAssets):
         self.report_status = ('部分失败，已安排重试' if had_errors else
                               '扫描结束，有协作待人工处理' if deferred_accounts else '本轮完成')
         self.next_run("FindJade", success=not had_errors)
+        self.report_completed = (not had_errors and not deferred_accounts
+                                 and not any(self.cooperation_report.sender_pending(account) for account in accounts))
         raise TaskEnd("FindJade")
 
     def switch_support_account(self, account):

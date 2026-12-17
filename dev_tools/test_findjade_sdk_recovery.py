@@ -155,7 +155,7 @@ class RetryBudgetTests(unittest.TestCase):
 
     def test_scheduler_receives_one_deferred_retry_and_report(self):
         task = object.__new__(ScriptTask)
-        task.config = NS(config_name='test', model=NS())
+        task.config = NS(config_name='test', model=NS(), find_jade=FindJade())
         account = AccountInfo(character='pending')
         task.run_find_jade = Mock(side_effect=PendingSdkSelection(account))
         task.set_next_run = Mock()
@@ -164,6 +164,7 @@ class RetryBudgetTests(unittest.TestCase):
         now = datetime(2026, 12, 17, 10, 15)
         with patch('pathlib.Path.read_text', return_value=raw), \
                 patch('tasks.FindJade.report.CooperationReport') as report, \
+                patch('tasks.FindJade.script_task.CooperationReport', report), \
                 patch('tasks.FindJade.script_task.datetime') as clock, \
                 patch('tasks.FindJade.script_task.importlib.reload', side_effect=lambda m: m):
             clock.now.return_value = now
@@ -172,3 +173,62 @@ class RetryBudgetTests(unittest.TestCase):
         task.set_next_run.assert_called_once_with('FindJade', server=False, target=now + timedelta(minutes=1))
         report.return_value.account_status.assert_called_once_with(account, task.report_status)
         report.return_value.finish.assert_called_once_with(task.report_status)
+        task.push_cooperation_report.assert_not_called()
+
+    def test_only_completed_run_pushes_final_summary(self):
+        raw = json.dumps({'find_jade': FindJade().model_dump()}, default=str)
+        for error, completed in ((TaskEnd('FindJade'), False), (RuntimeError('retry'), False),
+                                 (TaskEnd('FindJade'), True)):
+            with self.subTest(error=error, completed=completed):
+                task = object.__new__(ScriptTask)
+                task.config = NS(config_name='test', model=NS(), find_jade=FindJade())
+                task.push_cooperation_report = Mock()
+
+                def run_find_jade():
+                    task.report_completed = completed
+                    raise error
+
+                task.run_find_jade = run_find_jade
+                with patch('pathlib.Path.read_text', return_value=raw), \
+                        patch('tasks.FindJade.report.CooperationReport') as report, \
+                        patch('tasks.FindJade.script_task.CooperationReport', report), \
+                        patch('tasks.FindJade.script_task.importlib.reload', side_effect=lambda m: m):
+                    report.return_value.notification = '尚未推送'
+                    with self.assertRaises(type(error)):
+                        task.run()
+                    report.return_value.finish.assert_called_once_with(task.report_status)
+                    if completed:
+                        task.push_cooperation_report.assert_called_once_with()
+                    else:
+                        task.push_cooperation_report.assert_not_called()
+                        self.assertEqual(report.return_value.notification, '本轮仅保存本地进度，未推送汇总')
+
+    def test_notification_retry_skips_accepted_parts_from_previous_run(self):
+        with tempfile.TemporaryDirectory() as root, patch('tasks.FindJade.script_task.sleep'):
+            notifier = Mock()
+            push = notifier.push
+            parts = ['first', 'second']
+
+            def submit(phase='completed', content=parts):
+                report = CooperationReport('test', root=root)
+                return ScriptTask.push_report_parts(report, notifier, content, phase)
+
+            push.side_effect = [True, False]
+            self.assertFalse(submit())
+            self.assertEqual([call.kwargs['content'] for call in push.call_args_list], ['first', 'second'])
+
+            push.reset_mock(side_effect=True)
+            push.return_value = True
+            self.assertTrue(submit())
+            push.assert_called_once_with(title='协作任务汇总（2/2）', content='second')
+
+            push.reset_mock()
+            self.assertTrue(submit())
+            push.assert_not_called()
+
+            self.assertTrue(submit('before_inviting'))
+            self.assertEqual([call.kwargs['content'] for call in push.call_args_list], ['first', 'second'])
+
+            push.reset_mock()
+            self.assertTrue(submit(content=['first', 'updated second']))
+            push.assert_called_once_with(title='协作任务汇总（2/2）', content='updated second')

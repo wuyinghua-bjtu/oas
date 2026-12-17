@@ -32,12 +32,14 @@ class CooperationReport:
         self.run_id = now.strftime('%Y%m%d-%H%M%S-') + uuid4().hex[:8]
         self.ledger_path = self.directory / ('period-' + self.period.strftime('%Y%m%d-%H%M') + '.json')
         self.records = {}
+        self.notification_parts = {}
         previous_accounts = []
         if self.ledger_path.exists():
             stored = json.loads(self.ledger_path.read_text(encoding='utf-8'))
             if stored.get('schema') != 1 or stored.get('period') != self.period.isoformat():
                 raise ValueError('Unexpected cooperation report ledger format')
             self.records = stored.get('records', {})
+            self.notification_parts = stored.get('notification_parts', {})
             previous_accounts = stored.get('accounts', [])
         self.started_at = now.isoformat(timespec='seconds')
         self.finished_at = None
@@ -223,6 +225,7 @@ class CooperationReport:
                    'run_id': self.run_id, 'started_at': self.started_at,
                    'finished_at': self.finished_at, 'status': self.status,
                    'notification': self.notification, 'accounts': list(self.accounts.values()),
+                   'notification_parts': self.notification_parts,
                    'records': self.records}
         text = json.dumps(payload, ensure_ascii=False, indent=2)
         self.atomic_write(self.ledger_path, text)
