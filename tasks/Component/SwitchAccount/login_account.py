@@ -263,16 +263,37 @@ class LoginAccount(BaseTask, SwitchAccountAssets):
                 continue
         return
 
+    @staticmethod
+    def _clipped_sdk_selection(account, cropped, rows):
+        """Accept the SDK's shortened 163 domain only in the selected row."""
+        local, _, domain = account.account.strip().partition('@')
+        if not local or domain.casefold() != '163.com':
+            return False
+        allowed = {local + suffix for suffix in ('@16...', '@16..', '@16…')}
+        observed = [''.join(item.ocr_text.split()).replace('＠', '@') for item in rows]
+        return (''.join(cropped.split()).replace('＠', '@') in allowed
+                and len(observed) == 1 and observed[0] in allowed)
+
     def selected_account_matches(self, accountInfo):
+        clipped = False
         for frame in range(2):
             self.screenshot()
             if not self.appear(self.I_SA_ACCOUNT_DROP_DOWN_CLOSED):
                 return False
             selected = self.O_SA_ACCOUNT_ACCOUNT_SELECTED.ocr_single(self.device.image).strip()
             if not accountInfo.is_account_alias(selected):
-                return False
+                selected_box = (440, 275, 440, 65)
+                selected_rows = RuleOcr(roi=selected_box, area=selected_box, mode='Full',
+                                        method='Default', keyword='',
+                                        name='selected_account_full_row').detect_and_ocr(self.device.image)
+                if not any(accountInfo.is_account_alias(item.ocr_text) for item in selected_rows):
+                    if not LoginAccount._clipped_sdk_selection(accountInfo, selected, selected_rows):
+                        return False
+                    clipped = True
             if frame == 0:
                 time.sleep(.5)
+        if clipped:
+            logger.info('Verified truncated SDK selection on two fresh frames: sdk-selected-163-v2')
         return True
 
     def selectAccount(self, accountInfo: AccountInfo):

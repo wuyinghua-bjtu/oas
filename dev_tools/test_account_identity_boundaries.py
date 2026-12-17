@@ -51,3 +51,26 @@ class IdentityBoundaryTests(TestCase):
             for name in (None, '', '   '):
                 self.assertEqual(decide_guard_invite(None, None, '', name, candidate_selected=True),
                                  GuardAction.WAIT)
+
+    def test_selected_163_suffix_requires_matching_crops_and_both_frames(self):
+        for domain, second, expected in (
+                ('163.com', ['longuser@16..'], True),
+                ('163.com', ['longuser2@16..'], False),
+                ('163.com', ['longuser@16..', 'other@16..'], False),
+                ('163.com', [], False),
+                ('example.com', ['longuser@16..'], False)):
+            task = Mock()
+            task.appear.return_value = True
+            task.O_SA_ACCOUNT_ACCOUNT_SELECTED.ocr_single.return_value = 'longuser@16...'
+            account = AccountInfo(account='longuser@' + domain)
+            self.assertFalse(account.is_account_alias('longuser@16...'))
+            with patch('tasks.Component.SwitchAccount.login_account.RuleOcr') as reader, \
+                    patch('tasks.Component.SwitchAccount.login_account.time.sleep'):
+                reader.return_value.detect_and_ocr.side_effect = [
+                    [SimpleNamespace(ocr_text='longuser@16..')],
+                    [SimpleNamespace(ocr_text=s) for s in second]]
+                self.assertEqual(LoginAccount.selected_account_matches(task, account), expected)
+                if expected:
+                    self.assertEqual(task.screenshot.call_count, 2)
+                    self.assertEqual(reader.return_value.detect_and_ocr.call_count, 2)
+            task.device.click.assert_not_called()
