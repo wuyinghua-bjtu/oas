@@ -266,23 +266,42 @@ def _return_to_souls_one(task, device):
     return False
 
 
+def _first_floor_preview(image):
+    box = (920, 210, 290, 58)
+    reader = RuleOcr(roi=box, area=box, mode='Full', method='Default',
+                     keyword='', name='mentorship_drop_preview')
+    labels = [''.join(row.ocr_text.split()) for row in reader.detect_and_ocr(image)]
+    return len(labels) == 1 and bool(re.fullmatch(r'掉落1[-－—–~～]3星御魂', labels[0]))
+
+
 def _start_souls_preparation(task, device):
-    device.click(*task.I_OROCHI_FIRE.coord(), control_name='mentorship_souls_start')
-    deadline = time.monotonic() + 15
-    start_attempts = 1
-    next_start = time.monotonic() + 3
+    """Retry a missed tap only while the same verified challenge remains visible."""
+    deadline = time.monotonic() + 20
+    attempts = stable = 0
+    next_start = 0
+    transitioned = False
     while time.monotonic() < deadline:
         device.screenshot()
-        if not task.I_OROCHI_FIRE.match(device.image):
+        if (task.I_PREPARE_HIGHLIGHT.match(device.image)
+                or task.is_in_real_battle(False) or task.battle_result_visible()):
             return
-        if (start_attempts < 3 and time.monotonic() >= next_start
-                and detect(device.image, 'orochi_selected_one')
-                and not task.I_PREPARE_HIGHLIGHT.match(device.image)):
-            device.click(*task.I_OROCHI_FIRE.coord(), control_name='mentorship_souls_start_retry')
-            start_attempts += 1
-            next_start = time.monotonic() + 3
+        if not (detect(device.image, 'orochi_selected_one') and task.I_OROCHI_FIRE.match(device.image)):
+            stable = 0
+            if attempts:
+                transitioned = True
+        elif not transitioned and attempts < 3 and time.monotonic() >= next_start:
+            stable = stable + 1 if _first_floor_preview(device.image) else 0
+            if stable >= 2:
+                control = 'mentorship_souls_start_retry' if attempts else 'mentorship_souls_start'
+                device.click(*task.I_OROCHI_FIRE.coord(), control_name=control)
+                attempts += 1
+                stable = 0
+                next_start = time.monotonic() + 3
         time.sleep(.2)
-    raise RuntimeError('御魂战斗未确认开始，进度标记为待核对')
+    device.save_screenshot(genre='mentorship_souls_start_unconfirmed', interval=0)
+    if not attempts:
+        raise GameStuckError('御魂壹层选中标记和掉落预览未同时确认，未点击挑战')
+    raise GameStuckError('御魂挑战后未确认准备或战斗，保留断点待核对')
 
 
 def run_apprentice_souls(config, device, rounds=15, day=None, character=local_text('LOCAL_SUPPORT_004'), server='砂狐乐园'):

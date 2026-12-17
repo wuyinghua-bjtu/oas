@@ -19,10 +19,13 @@ from tasks.TripleAwakening.device import TeamDevice
 from tasks.TripleAwakening.script_task import MANAGER, Participant
 from tasks.GroupedAwakening.session_guard import install_login_expiry_guard
 from tasks.FindJade.script_task import ScriptTask as FindJade
-from tasks.Mentorship import battle_pair, daily_device
+from tasks.Mentorship import battle_pair, daily_device, vision, apprentice_souls
+importlib.reload(vision)
 importlib.reload(battle_pair)
+importlib.reload(apprentice_souls)
 importlib.reload(daily_device)
 run_verified_daily = daily_device.run_verified_daily
+logger.info('Mentorship souls reloaded: selected-floor-preview-v9')
 logger.info('Mentorship settlement loaded: %s', battle_pair.FEATURE_RECOVERY_VERSION)
 from tasks.Mentorship.apprentice_souls import AssistQuotaExhausted, NoAssistShikigami
 from tasks.Mentorship.navigation import leave_activity_menu

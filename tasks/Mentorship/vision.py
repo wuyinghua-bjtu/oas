@@ -35,6 +35,21 @@ def detect(rgb_image, kind, threshold=0.85):
                                                     cv2.TM_CCOEFF_NORMED))[1::2]
     if score < threshold:
         return None
+    if kind == 'orochi_selected_one':
+        # A plain, unselected 壹层 scored 0.859 in grayscale after scrolling.
+        # Require the red selection ribbon and match the numeral separately:
+        # the gate, ribbon and 层 are common to every floor.
+        dx, dy = point
+        th, tw = template.shape[:2]
+        row = region[dy:dy+th, dx:dx+tw]
+        blue, green, red = cv2.split(row.astype(np.int16))
+        if ((red > green + 40) & (red > blue + 40)).mean() < .30:
+            return None
+        numeral = np.s_[th // 6:th * 5 // 6, tw * 27 // 100:tw * 46 // 100]
+        expected = cv2.cvtColor(template[numeral], cv2.COLOR_BGR2GRAY)
+        actual = cv2.cvtColor(row[numeral], cv2.COLOR_BGR2GRAY)
+        if cv2.matchTemplate(actual, expected, cv2.TM_CCOEFF_NORMED)[0, 0] < .70:
+            return None
     return (x + point[0], y + point[1], template.shape[1], template.shape[0], score)
 
 

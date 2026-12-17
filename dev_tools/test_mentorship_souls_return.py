@@ -71,6 +71,22 @@ class SoulsReturnTests(unittest.TestCase):
              patch('tasks.Mentorship.vision.cv2.imdecode', return_value=template):
             self.assertIsNotNone(detect(image, 'orochi_selected_one'))
 
+    def test_grayscale_match_without_red_selection_is_not_floor_one(self):
+        generator = np.random.default_rng(77)
+        gray = generator.integers(40, 160, (47, 143), dtype=np.uint8)
+        template = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
+        template[:, :, 2] += 80
+        image = np.zeros((720, 1280, 3), dtype=np.uint8)
+        image[103:150, 92:235] = cv2.cvtColor(gray, cv2.COLOR_GRAY2RGB)
+        with patch('tasks.Mentorship.vision.np.fromfile', return_value=np.array([1])), \
+                patch('tasks.Mentorship.vision.cv2.imdecode', return_value=template):
+            self.assertIsNone(detect(image, 'orochi_selected_one'))
+            image[103:150, 92:235] = cv2.cvtColor(template, cv2.COLOR_BGR2RGB)
+            self.assertIsNotNone(detect(image, 'orochi_selected_one'))
+            # Same ribbon, gate and suffix, but the numeral is different.
+            image[112:140, 131:157] = image[112:140, 131:157][::-1].copy()
+            self.assertIsNone(detect(image, 'orochi_selected_one'))
+
     def test_unknown_screen_is_not_selected_layer(self):
         generator = np.random.default_rng(42)
         template = generator.integers(0, 255, (30, 100, 3), dtype=np.uint8)
