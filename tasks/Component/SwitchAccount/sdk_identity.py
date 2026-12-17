@@ -58,6 +58,18 @@ class SdkIdentity:
         """A list click only selects the row. It does not authorize login."""
         if not self.has_roster:
             return self.account.is_account_alias(text)
+        # In the list OCR can read the letter o as 0 in the final domain
+        # label. Keep digits in the username and provider untouched. The
+        # selected row must independently pass the strict checks below.
+        user, domain = _mailbox(text)
+        provider, _, tld = domain.rpartition('.')
+        if user and provider and tld.count('0') == 1:
+            letters = tld.replace('0', 'o')
+            if letters.isascii() and letters.isalpha():
+                corrected = user + '@' + provider + '.' + letters
+                if any(p.is_account_alias(text) or p.is_account_alias(corrected) for p in self.peers):
+                    return False
+                return self.direct(text) or self.direct(corrected)
         return self.direct(text) or self._unique_clip(text)
 
     def selected(self, cropped, rows):

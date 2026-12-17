@@ -21,6 +21,21 @@ def rows(*texts):
 
 
 class SdkIdentityTests(unittest.TestCase):
+    def test_domain_ocr_confusion_is_candidate_only(self):
+        target = AccountInfo(account='login@163.com')
+        seen = 'login@163.c0m'
+        identity = SdkIdentity(target, [target])
+        self.assertTrue(identity.candidate(seen))
+        self.assertFalse(identity.direct(seen))
+        self.assertFalse(identity.selected(seen, rows(seen)))
+        self.assertFalse(identity.selected(seen, rows(target.account)))
+        self.assertFalse(identity.candidate('l0gin@163.com'))
+        self.assertFalse(identity.candidate('login@160.c0m'))
+        self.assertFalse(SdkIdentity(target).candidate(seen))
+        peer = AccountInfo(account=seen)
+        for account in (target, peer):
+            self.assertFalse(SdkIdentity(account, [target, peer]).candidate(seen))
+
     def test_different_clip_lengths_and_punctuation_across_both_crops(self):
         target = AccountInfo(account='login@example.org')
         identity = SdkIdentity(target, [target, AccountInfo(account='login2@example.org')])
