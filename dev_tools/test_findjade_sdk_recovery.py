@@ -98,6 +98,22 @@ class SdkIdentityTests(unittest.TestCase):
 
 
 class RetryBudgetTests(unittest.TestCase):
+    def test_grouped_caller_can_pass_roster_and_defer_unverified_saved_row(self):
+        target = AccountInfo(account='sample12345@163.com', account_alias='msample12345')
+        roster = [target, AccountInfo(account='another12@163.com')]
+        participant = NS(config=Mock(), device=Mock())
+        with patch('tasks.FindJade.script_task.SwitchAccount') as adapter:
+            switch = adapter.return_value
+            switch.appear.return_value = switch.ocr_appear.return_value = False
+            switch.switchAccount.return_value = False
+            switch._sdk_selection_unverified = True
+            with self.assertRaises(PendingSdkSelection) as pending:
+                ScriptTask.switch_support_account(participant, target, sdk_login_roster=roster)
+            self.assertIs(pending.exception.account, target)
+            self.assertIs(switch.sdk_login_roster, roster)
+            self.assertIs(switch.defer_unverified_sdk, True)
+            switch.switchAccount.assert_called_once_with(skip_harvest=True)
+
     def test_selection_failure_does_not_spend_network_retries(self):
         for deferred, calls in [(True, 1), (False, 3)]:
             switch = object.__new__(SwitchAccount)

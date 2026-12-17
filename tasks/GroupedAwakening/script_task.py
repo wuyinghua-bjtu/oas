@@ -19,11 +19,14 @@ from tasks.Component.GeneralInvite.config_invite import InviteConfig, InviteNumb
 from tasks.Component.SwitchAccount.assets import SwitchAccountAssets
 from tasks.Component.SwitchAccount.switch_account import SwitchAccount
 from tasks.EvoZone.config import KirinType, Layer
-from tasks.FindJade.script_task import ScriptTask as FindJadeTask
+from tasks.FindJade.script_task import PendingSdkSelection, ScriptTask as FindJadeTask
 from tasks.GuildQuickParticipation.policy import SUPPORT_CHARACTERS, SERVER
 import importlib
 import tasks.TripleAwakening.script_task as _triple_module
 if __name__ == 'script_task':
+    from tasks.FindJade import script_task as _find_jade_module
+    importlib.reload(_find_jade_module)
+    from tasks.FindJade.script_task import PendingSdkSelection, ScriptTask as FindJadeTask
     from tasks.Component.GeneralRoom import general_room
     from tasks.EvoZone import script_task as evo
     importlib.reload(general_room)
@@ -300,6 +303,7 @@ class ScriptTask(TeamTask):
             raise ScriptEnd('分组觉醒仅支持 oas_leveling')
         logger.info('GroupedAwakening device checks loaded: %s', READINESS_VERSION)
         logger.info('GroupedAwakening round checks loaded: %s', ROUND_VERSION)
+        logger.info('GroupedAwakening account checks loaded: group-sdk-roster-v1')
         directory = Path('log/GroupedAwakening/oas_leveling')
         directory.mkdir(parents=True, exist_ok=True)
         today = datetime.now().strftime('%Y-%m-%d')
@@ -355,7 +359,11 @@ class ScriptTask(TeamTask):
                 server = selection.get('server', SERVER)
             else:
                 chars, server = selection.characters, selection.server
-            accounts = resolve_accounts(self.config.find_jade.sup_account_list, chars, server)
+            sdk_roster = self.config.find_jade.sup_account_list
+            accounts = resolve_accounts(sdk_roster, chars, server)
+
+            def switch_assigned_account(participant, account):
+                return FindJadeTask.switch_support_account(participant, account, sdk_login_roster=sdk_roster)
 
             # The earlier 003/002/001 batch is reusable only with its complete
             # same-day, exact-account, 15-round record and explicit selection.
@@ -599,7 +607,7 @@ class ScriptTask(TeamTask):
                         logger.warning('%s 读不到当前角色名，直接切到目标号 %s', WINDOWS[index], name)
                         current = None
                     if current != name:
-                        if not FindJadeTask.switch_support_account(participant, accounts[name]):
+                        if not switch_assigned_account(participant, accounts[name]):
                             raise GameStuckError('切号失败：' + name)
                         participant.step(stage + '后核对角色', 90)
                         try:
@@ -634,7 +642,7 @@ class ScriptTask(TeamTask):
                                 LoginHandler(config=participant.config, device=participant.device)._app_handle_login()
                                 participant.step('恢复后核对 ' + name, 120)
                                 if participant.nickname() != name:
-                                    if not FindJadeTask.switch_support_account(participant, accounts[name]):
+                                    if not switch_assigned_account(participant, accounts[name]):
                                         raise GameStuckError('恢复登录后切号失败：' + name)
                                     if participant.nickname() != name:
                                         raise GameStuckError('恢复登录后角色不符：' + name)
@@ -764,12 +772,12 @@ class ScriptTask(TeamTask):
                 self.config.save()
                 save()
                 raise TaskEnd('分组觉醒结算待核对，已保留进度并暂停本任务：' + str(error)) from error
-            if isinstance(error, GroupDeviceNotReady):
-                record['status'] = '等待设备响应'
+            if isinstance(error, (GroupDeviceNotReady, PendingSdkSelection)):
+                record['status'] = '等待设备响应' if isinstance(error, GroupDeviceNotReady) else '等待核实登录账号'
                 send_summary = previous_device_blocker != str(error)
                 if not send_summary:
                     record['notification_sent'] = True
-                    logger.info('分组觉醒设备故障未变化，跳过重复通知')
+                    logger.info('分组觉醒阻塞原因未变化，跳过重复通知')
             save()
             # Keep the scheduler alive and resume this activity later instead of
             # stopping the whole script on one failed group.
@@ -797,7 +805,7 @@ class ScriptTask(TeamTask):
                     notifier.config_name = self.config.config_name.upper()
                     record['notification_sent'] = bool(notifier.push(
                         title='分组觉醒'+record['status'], content=json.dumps(record,ensure_ascii=False,indent=2)))
-                    if record['notification_sent'] and record['status'] == '等待设备响应':
+                    if record['notification_sent'] and record['status'] in ('等待设备响应', '等待核实登录账号'):
                         record['device_blocker_notified'] = record['failure']['reason']
                 except Exception as error:
                     record['notification_sent'] = False

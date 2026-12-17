@@ -322,13 +322,16 @@ class ScriptTask(GameUi, FindJadeAssets):
                                  and not any(self.cooperation_report.sender_pending(account) for account in accounts))
         raise TaskEnd("FindJade")
 
-    def switch_support_account(self, account):
+    def switch_support_account(self, account, *, sdk_login_roster=None):
         for attempt in range(2):
             try:
                 switcher=SwitchAccount(self.config,self.device,account)
                 # Other tasks reuse this method and own their recovery policy.
-                switcher.defer_unverified_sdk = isinstance(self, ScriptTask)
-                if switcher.defer_unverified_sdk and self.fade_conf is not None:
+                owns_switch = isinstance(self, ScriptTask)
+                switcher.defer_unverified_sdk = owns_switch or sdk_login_roster is not None
+                if sdk_login_roster is not None:
+                    switcher.sdk_login_roster = sdk_login_roster
+                elif owns_switch and self.fade_conf is not None:
                     switcher.sdk_login_roster = self.fade_conf.sup_account_list
                 # Bound unknown-page recovery clicks for this account switch.
                 close_unknown=switcher.try_close_unknown_page
