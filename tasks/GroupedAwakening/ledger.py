@@ -44,7 +44,7 @@ def atomic_json_write(path, record, attempts=20):
             pass
 
 
-def finalize_settled_round(entry, windows, finished_at):
+def finalize_settled_round(entry, windows, finished_at, *, recovered=True):
     """Credit once only when durable evidence confirms every win and settlement."""
     pending = entry.get('pending_round', {})
     if (not windows or len(set(windows)) != len(windows)
@@ -67,10 +67,17 @@ def finalize_settled_round(entry, windows, finished_at):
         if (not isinstance(evidence, dict) or set(evidence) != set(windows)
                 or not all(evidence[w] is True for w in windows)):
             return False
+    if any(isinstance(row, dict) and row.get('round') == expected_round for row in entry['rounds']):
+        return False
     entry['completed'] = expected_round
     entry['rounds'].append({'round': expected_round, 'all_won': True,
-                            'recovered': True, 'finished_at': finished_at,
+                            'recovered': recovered, 'finished_at': finished_at,
                             'evidence': 'durable_all_won_and_settled'})
-    for field in ('pending_round', 'battle_in_progress', 'active_round', 'battle_phase'):
-        entry.pop(field, None)
+    clear_active_round(entry)
     return True
+
+
+def clear_active_round(entry):
+    for field in ('pending_round', 'battle_in_progress', 'active_round', 'battle_phase',
+                  'recovery_identity_required', 'login_reward_evidence'):
+        entry.pop(field, None)

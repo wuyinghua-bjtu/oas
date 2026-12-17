@@ -33,9 +33,23 @@ from tasks.TripleAwakening.script_task import (ScriptTask as TeamTask, Participa
                                                  TeamBattleFailed, WINDOWS, MANAGER)
 from tasks.TripleAwakening.device import TeamDevice
 from tasks.GroupedAwakening.plan import GROUPS, resolve_accounts
+from tasks.GroupedAwakening import device_readiness as _device_readiness_module
+if __name__ == 'script_task':
+    importlib.reload(_device_readiness_module)
+from tasks.GroupedAwakening.device_readiness import (
+    GroupDeviceNotReady, READINESS_VERSION, bind_game_display, ensure_group_game,
+    verify_round_checkpoint, verify_team_devices)
 from tasks.GroupedAwakening.session_guard import install_login_expiry_guard
+from tasks.GroupedAwakening import ledger as _ledger_module
+if __name__ == 'script_task':
+    importlib.reload(_ledger_module)
 from tasks.GroupedAwakening.ledger import (atomic_json_write, finalize_settled_round,
-                                          BattleRecoveryUnsafe, check_cooperation_recovery)
+                                          BattleRecoveryUnsafe, check_cooperation_recovery,
+                                          clear_active_round)
+from tasks.GroupedAwakening import round_start as _round_start_module
+if __name__ == 'script_task':
+    importlib.reload(_round_start_module)
+from tasks.GroupedAwakening.round_start import ROUND_VERSION, start_round
 from tasks.GameUi.page import page_awake_zones, page_exploration
 from tasks.Mentorship.apprentice_souls import _assist_card
 
@@ -109,6 +123,12 @@ def resumable_post_work(record, now):
 
 def guild_changed_after_record(guild, saved_at):
     return not saved_at or not guild.get('updated_at') or guild['updated_at'] > saved_at
+
+
+def start_missing_group_game(device):
+    if isinstance(device, TeamDevice):
+        device.validate()
+    ensure_group_game(device, device.config.script.device.handle)
 
 
 def restart_black_screen_game(device):
@@ -278,6 +298,8 @@ class ScriptTask(TeamTask):
     def run(self):
         if self.config.config_name != 'oas_leveling':
             raise ScriptEnd('分组觉醒仅支持 oas_leveling')
+        logger.info('GroupedAwakening device checks loaded: %s', READINESS_VERSION)
+        logger.info('GroupedAwakening round checks loaded: %s', ROUND_VERSION)
         directory = Path('log/GroupedAwakening/oas_leveling')
         directory.mkdir(parents=True, exist_ok=True)
         today = datetime.now().strftime('%Y-%m-%d')
@@ -305,8 +327,11 @@ class ScriptTask(TeamTask):
         players = []
         team_infos = []
         guarded_devices = []
+        restore_displays = []
         group_index = None
         stage = '准备'
+        previous_device_blocker = record.get('device_blocker_notified')
+        send_summary = True
 
         def save():
             record['updated_at'] = datetime.now().isoformat(timespec='seconds')
@@ -368,14 +393,19 @@ class ScriptTask(TeamTask):
                 # (nickname, invitations). ADB capture does not depend on the
                 # window being on screen.
                 device_settings.screenshot_method = 'ADB'
-                device_settings.control_method = 'window_message'
+                # SDK account lists and awakening floor lists both require a
+                # continuous drag on the same Android display as the capture.
+                device_settings.control_method = 'adb'
                 device_settings.adb_restart = False
                 device_settings.emulator_window_minimize = False
                 conf.model.evo_zone.evo_zone_config.kirin_type = KirinType.FIREKIRIN
                 conf.model.evo_zone.evo_zone_config.layer = Layer.TEN
                 device = self.device if index == 0 else TeamDevice(conf, info)
+                restore_displays.append(bind_game_display(device, title))
                 guarded_devices.append((device, install_login_expiry_guard(device, title)))
                 players.append(Participant(conf, device))
+            stage = '全队设备预检'
+            verify_team_devices(needed_windows, players, team_infos)
             record['status'] = '运行中'
             record.pop('failure', None)
             record['notification_sent'] = False
@@ -395,6 +425,7 @@ class ScriptTask(TeamTask):
                     continue
                 active = players[:len(group)]
                 resumed_battle = bool(entry.get('battle_in_progress'))
+                verify_round_checkpoint(entry, WINDOWS[:len(group)])
                 if resumed_battle:
                     # PID/window identity is insufficient after another task
                     # switches accounts on the same running emulator.
@@ -514,11 +545,7 @@ class ScriptTask(TeamTask):
                     # running while its game client is on the Android launcher.
                     # Start the bound game, never the emulator, before reading
                     # a courtyard identity or trying to leave a team room.
-                    if not participant.device.app_is_running():
-                        from module.device.app_control import AppControl
-                        logger.warning('%s game client is not foreground; starting only the bound game', WINDOWS[index])
-                        AppControl.app_start(participant.device)
-                        time.sleep(12)
+                    start_missing_group_game(participant.device)
                     try:
                         participant.screenshot()
                     except GameSessionExpiredError:
@@ -613,7 +640,7 @@ class ScriptTask(TeamTask):
                                         raise GameStuckError('恢复登录后角色不符：' + name)
                                 retry_verification = True
                                 break
-                            if observed != name:
+                            if not SwitchAccount.names_match(name, observed):
                                 raise GameStuckError('组队前角色不符：' + name)
                         if not retry_verification:
                             break
@@ -641,6 +668,9 @@ class ScriptTask(TeamTask):
                                           default_invite=False)
                 stage = f'第{group_index+1}组邀请队员'
                 if resumed_battle:
+                    stage = f'第{group_index+1}组第{entry.get("active_round", "未知")}场恢复战斗与结算'
+                    entry['recovery_identity_required'] = True
+                    save()
                     if entry.get('battle_phase') != 'fighting':
                         raise GameStuckError('上次在点击挑战的瞬间中断，需确认当前场次后才能续跑')
                     if entry.get('active_round') != entry['completed']+1:
@@ -653,64 +683,46 @@ class ScriptTask(TeamTask):
                         entry.setdefault('failed_battles', []).append({
                             'round':entry['active_round'], 'recovered':True,
                             'time':datetime.now().isoformat(timespec='seconds')})
-                        for key in ('pending_round','battle_in_progress','active_round','battle_phase'):
-                            entry.pop(key, None)
+                        clear_active_round(entry)
                         entry['status'] = '失败'
                         entry['failure_reason'] = '战斗失败，按设置继续下一组'
                         save()
                         continue
-                    entry['completed'] += 1
-                    entry['rounds'].append({'round':entry['completed'], 'all_won':True,
-                                            'recovered':True,
-                                            'finished_at':datetime.now().isoformat(timespec='seconds')})
-                    for key in ('pending_round','battle_in_progress','active_round','battle_phase'):
-                        entry.pop(key, None)
+                    for participant in active:
+                        participant.step('结算后核实角色', 180)
+                        if not SwitchAccount.names_match(participant.expected_name, participant.nickname()):
+                            raise BattleRecoveryUnsafe('结算后角色不符：' + participant.expected_name)
+                    entry.pop('recovery_identity_required', None)
+                    if not finalize_settled_round(entry, expected_windows,
+                                                  datetime.now().isoformat(timespec='seconds')):
+                        raise BattleRecoveryUnsafe('恢复后的结算证据不完整，禁止计数')
                     save()
                     if entry['completed'] == 15:
                         continue
-                else:
-                    self.invite_with_refresh(active, invitation, record, save)
+                    # nickname() returns to the courtyard. Rebuild the room
+                    # explicitly before starting the next round.
+                self.invite_with_refresh(active, invitation, record, save)
                 for round_index in range(entry['completed'], 15):
-                    for retry in range(1):
-                        stage = f'第{group_index+1}组第{round_index+1}场组队'
-                        wait_group_room(self, active, invitation, entry, save)
-                        for participant in active:
-                            participant.step(stage + '战斗及结算', 300)
-                        leader.screenshot()
-                        # Require the necessary slots occupied before fighting.
-                        if (not leader.is_in_room() or leader.appear(leader.I_ADD_1)
-                                or (len(group)==3 and leader.appear(leader.I_ADD_2))):
-                            raise GameStuckError('队伍人数未确认，禁止开始')
-                        entry['battle_in_progress'] = True
-                        entry['active_round'] = round_index+1
-                        entry['battle_phase'] = 'starting'
-                        entry['battle_started_at'] = datetime.now().isoformat(timespec='seconds')
+                    stage = f'第{group_index+1}组第{round_index+1}场组队'
+                    wait_group_room(self, active, invitation, entry, save)
+                    stage = f'第{group_index+1}组第{round_index+1}场战斗及结算'
+                    for participant in active:
+                        participant.step(stage, 300)
+                    start_round(active, entry, save, datetime.now().isoformat(timespec='seconds'))
+                    try:
+                        self.battle(active, round_index==14, entry, save)
+                    except TeamBattleFailed:
+                        entry.setdefault('failed_battles', []).append({
+                            'round':round_index+1, 'time':datetime.now().isoformat(timespec='seconds')})
+                        clear_active_round(entry)
+                        entry['status'] = '失败'
+                        entry['failure_reason'] = '战斗失败，按设置继续下一组'
                         save()
-                        leader.click_fire()
-                        entry['battle_phase'] = 'fighting'
-                        save()
-                        try:
-                            self.battle(active, round_index==14, entry, save)
-                            break
-                        except TeamBattleFailed:
-                            entry.setdefault('failed_battles', []).append({
-                                'round':round_index+1, 'time':datetime.now().isoformat(timespec='seconds')})
-                            for key in ('pending_round','battle_in_progress','active_round','battle_phase'):
-                                entry.pop(key, None)
-                            entry['status'] = '失败'
-                            entry['failure_reason'] = '战斗失败，按设置继续下一组'
-                            save()
-                            break
-                    if entry.get('status') == '失败':
                         logger.warning('第%s组战斗失败，保留 %s/15，继续下一组', group_index+1, entry['completed'])
                         break
-                    entry['completed'] += 1
-                    entry['rounds'].append({'round':round_index+1, 'all_won':True,
-                                            'finished_at':datetime.now().isoformat(timespec='seconds')})
-                    entry.pop('pending_round', None)
-                    entry.pop('battle_in_progress', None)
-                    entry.pop('active_round', None)
-                    entry.pop('battle_phase', None)
+                    if not finalize_settled_round(entry, expected_windows,
+                                                  datetime.now().isoformat(timespec='seconds'), recovered=False):
+                        raise BattleRecoveryUnsafe('全队胜利或结算证据不完整，禁止计数')
                     save()
                     logger.info('分组觉醒：第%s组 %s/15，成员 %s',group_index+1,entry['completed'],group)
             stage = '觉醒后完成寮任务与捐赠'
@@ -728,6 +740,7 @@ class ScriptTask(TeamTask):
             finally:
                 primary_settings.control_method = original_control
             record['status'] = '完成（有失败）' if any(g.get('status') == '失败' for g in record['groups']) else '完成'
+            record.pop('device_blocker_notified', None)
         except Exception as error:
             logger.exception(error)
             record['status'] = '出错'
@@ -750,7 +763,13 @@ class ScriptTask(TeamTask):
                 self.config.model.grouped_awakening.scheduler.enable = False
                 self.config.save()
                 save()
-                raise ScriptEnd('分组觉醒结算待核对，已保留进度并暂停脚本：' + str(error)) from error
+                raise TaskEnd('分组觉醒结算待核对，已保留进度并暂停本任务：' + str(error)) from error
+            if isinstance(error, GroupDeviceNotReady):
+                record['status'] = '等待设备响应'
+                send_summary = previous_device_blocker != str(error)
+                if not send_summary:
+                    record['notification_sent'] = True
+                    logger.info('分组觉醒设备故障未变化，跳过重复通知')
             save()
             # Keep the scheduler alive and resume this activity later instead of
             # stopping the whole script on one failed group.
@@ -760,6 +779,8 @@ class ScriptTask(TeamTask):
             self.config.save()
             raise TaskEnd('分组觉醒本轮中断：'+str(error)+'，已安排十分钟后重试') from error
         finally:
+            for restore_display in reversed(restore_displays):
+                restore_display()
             for device, original_screenshot in guarded_devices:
                 device.screenshot = original_screenshot
             # Only a finished run disarms the schedule; an interrupted one stays
@@ -770,12 +791,14 @@ class ScriptTask(TeamTask):
             self.config.save()
             save()
             settings = self.config.model.script.error
-            if settings.notify_enable:
+            if settings.notify_enable and send_summary:
                 try:
                     notifier = Notifier(settings.notify_config, True)
                     notifier.config_name = self.config.config_name.upper()
                     record['notification_sent'] = bool(notifier.push(
                         title='分组觉醒'+record['status'], content=json.dumps(record,ensure_ascii=False,indent=2)))
+                    if record['notification_sent'] and record['status'] == '等待设备响应':
+                        record['device_blocker_notified'] = record['failure']['reason']
                 except Exception as error:
                     record['notification_sent'] = False
                     record['notification_error'] = type(error).__name__
