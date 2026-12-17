@@ -336,6 +336,15 @@ class LoginAccount(BaseTask, SwitchAccountAssets):
                 if self.appear(self.I_SA_ACCOUNT_DROP_DOWN_CLOSED):
                     if self.selected_account_matches(accountInfo):
                         return True
+                    if selection_attempts:
+                        # The selected account disappears from the open list.
+                        # Read the closed row again instead of searching for
+                        # the missing account through another full list pass.
+                        time.sleep(.5)
+                        if self.selected_account_matches(accountInfo):
+                            return True
+                        logger.warning('Selected row remains unverified. Leaving SDK login unsubmitted.')
+                        return False
                     self.ui_click_until_disappear(self.I_SA_ACCOUNT_DROP_DOWN_CLOSED,
                                                   interval=1.5)
                     continue
