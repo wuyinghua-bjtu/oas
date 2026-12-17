@@ -64,7 +64,7 @@ class PostGuildResumeTests(unittest.TestCase):
                  patch('tasks.GroupedAwakening.post_guild.finish_account', side_effect=complete) as finish:
                 with self.assertRaises(PostGuildSubmissionUncertain):
                     finish_all(task, config, '2026-11-17')
-            switch.assert_called_once_with(task, accounts[2])
+            switch.assert_called_once_with(task, accounts[2], sdk_login_roster=config.find_jade.sup_account_list)
             self.assertEqual(finish.call_args.args[1], 'remaining')
             result = json.loads(path.read_text(encoding='utf-8'))
             self.assertEqual(result['accounts']['done'], done)

@@ -288,7 +288,8 @@ def return_to_courtyard(task, account=None):
                 or task.appear(RestartAssets.I_LOGIN_ENTER_GAME)
                 or task.ocr_appear(RestartAssets.O_LOGIN_ENTER_GAME)):
             if account is not None:
-                if not FindJadeTask.switch_support_account(task, account):
+                if not FindJadeTask.switch_support_account(
+                        task, account, sdk_login_roster=task.config.find_jade.sup_account_list):
                     raise GameStuckError('登录页重跑切号失败：' + account.character)
                 return
             from tasks.Restart.login import LoginHandler
@@ -316,7 +317,8 @@ def finish_all(task, config, ledger_date=None):
     today = ledger_date or datetime.now().strftime('%Y-%m-%d')
     datetime.strptime(today, '%Y-%m-%d')
     selection = config.model.guild_quick_participation.guild_accounts
-    accounts = select_accounts(config.find_jade.sup_account_list, selection.characters, selection.server)
+    sdk_roster = config.find_jade.sup_account_list
+    accounts = select_accounts(sdk_roster, selection.characters, selection.server)
     path = Path('log/GroupedAwakening/oas_leveling') / ('post_guild_' + today + '.json')
     data = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {
         'date':today, 'status':'进行中', 'accounts':{}}
@@ -343,7 +345,7 @@ def finish_all(task, config, ledger_date=None):
             continue
         return_to_courtyard(task, account=account)
         task.step('切换并核对 '+account.character, 300)
-        if not FindJadeTask.switch_support_account(task, account):
+        if not FindJadeTask.switch_support_account(task, account, sdk_login_roster=sdk_roster):
             raise GameStuckError('切换账号失败：'+account.character)
         if not post_done:
             task.step('寮任务及勾玉捐赠 '+account.character, 600)
