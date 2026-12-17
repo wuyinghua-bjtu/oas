@@ -11,6 +11,7 @@ from module.logger import logger
 from module.exception import GameStuckError
 from tasks.Component.SwitchAccount.assets import SwitchAccountAssets
 from tasks.Component.SwitchAccount.switch_account_config import AccountInfo
+from tasks.Component.SwitchAccount.sdk_identity import SdkIdentity, clipped_domain
 from tasks.base_task import BaseTask
 
 
@@ -34,7 +35,7 @@ class LoginAccount(BaseTask, SwitchAccountAssets):
                        for item in RuleOcr(roi=box, area=box, mode='Full', method='Default',
                                            keyword='', name='login_selected_account_banner')
                        .detect_and_ocr(self.device.image))
-        return accountInfo.is_account_alias(text)
+        return SdkIdentity(accountInfo, self.__dict__.get("sdk_login_roster", ())).direct(text)
 
     def account_selector_open(self):
         for item in self.O_SA_ACCOUNT_ACCOUNT_LIST.detect_and_ocr(self.device.image):
@@ -263,40 +264,31 @@ class LoginAccount(BaseTask, SwitchAccountAssets):
                 continue
         return
 
-    @staticmethod
-    def _clipped_sdk_selection(account, cropped, rows):
-        """Accept the SDK's shortened 163 domain only in the selected row."""
-        local, _, domain = account.account.strip().partition('@')
-        if not local or domain.casefold() != '163.com':
-            return False
-        allowed = {local + suffix for suffix in ('@16...', '@16..', '@16…')}
-        observed = [''.join(item.ocr_text.split()).replace('＠', '@') for item in rows]
-        return (''.join(cropped.split()).replace('＠', '@') in allowed
-                and len(observed) == 1 and observed[0] in allowed)
-
     def selected_account_matches(self, accountInfo):
+        identity = SdkIdentity(accountInfo, self.__dict__.get("sdk_login_roster", ()))
         clipped = False
         for frame in range(2):
             self.screenshot()
             if not self.appear(self.I_SA_ACCOUNT_DROP_DOWN_CLOSED):
                 return False
             selected = self.O_SA_ACCOUNT_ACCOUNT_SELECTED.ocr_single(self.device.image).strip()
-            if not accountInfo.is_account_alias(selected):
+            if not identity.direct(selected):
                 selected_box = (440, 275, 440, 65)
                 selected_rows = RuleOcr(roi=selected_box, area=selected_box, mode='Full',
                                         method='Default', keyword='',
                                         name='selected_account_full_row').detect_and_ocr(self.device.image)
-                if not any(accountInfo.is_account_alias(item.ocr_text) for item in selected_rows):
-                    if not LoginAccount._clipped_sdk_selection(accountInfo, selected, selected_rows):
-                        return False
-                    clipped = True
+                if not identity.selected(selected, selected_rows):
+                    return False
+                clipped |= clipped_domain(selected) or clipped_domain(selected_rows[0].ocr_text)
             if frame == 0:
                 time.sleep(.5)
         if clipped:
-            logger.info('Verified truncated SDK selection on two fresh frames: sdk-selected-163-v2')
+            logger.info('Verified selected SDK mailbox on two fresh frames: sdk-selected-domain-v4')
         return True
 
     def selectAccount(self, accountInfo: AccountInfo):
+        self._sdk_selection_unverified = False
+        identity = SdkIdentity(accountInfo, self.__dict__.get("sdk_login_roster", ()))
         logger.info("start selectAccount")
         self.screenshot()
         banner_box = (450, 50, 400, 60)
@@ -304,7 +296,7 @@ class LoginAccount(BaseTask, SwitchAccountAssets):
                          for item in RuleOcr(roi=banner_box, area=banner_box, mode='Full',
                                              method='Default', keyword='',
                                              name='login_selected_account_banner').detect_and_ocr(self.device.image))
-        if accountInfo.is_account_alias(banner):
+        if identity.direct(banner):
             # The login page already has this account selected. Its own row is
             # absent from the account list, so searching for it can never
             # succeed; close the selector and enter with the current account.
@@ -330,6 +322,7 @@ class LoginAccount(BaseTask, SwitchAccountAssets):
             while 1:
                 remaining_frames -= 1
                 if remaining_frames < 0:
+                    self._sdk_selection_unverified = True
                     logger.warning('Account list search did not settle within its frame budget')
                     return False
                 self.screenshot()
@@ -343,6 +336,7 @@ class LoginAccount(BaseTask, SwitchAccountAssets):
                         time.sleep(.5)
                         if self.selected_account_matches(accountInfo):
                             return True
+                        self._sdk_selection_unverified = True
                         logger.warning('Selected row remains unverified. Leaving SDK login unsubmitted.')
                         return False
                     self.ui_click_until_disappear(self.I_SA_ACCOUNT_DROP_DOWN_CLOSED,
@@ -355,8 +349,9 @@ class LoginAccount(BaseTask, SwitchAccountAssets):
                 # 找到该账号
                 scroll_target=False
                 matches = [index for index, item in enumerate(ocrRes)
-                           if accountInfo.is_account_alias(item.ocr_text)]
+                           if identity.candidate(item.ocr_text)]
                 if len(matches) > 1:
+                    self._sdk_selection_unverified = True
                     logger.warning('Multiple saved account rows match the target. No account selected.')
                     return False
                 for index in matches:
@@ -377,6 +372,7 @@ class LoginAccount(BaseTask, SwitchAccountAssets):
                         scroll_target=True
                         break
                     if selection_attempts >= 3:
+                        self._sdk_selection_unverified = True
                         logger.warning('Saved account selection failed verification after three clicks')
                         return False
                     points = ocrResBoxList[index]
@@ -405,6 +401,7 @@ class LoginAccount(BaseTask, SwitchAccountAssets):
                     stalled = 0
                 if (at_bottom and not reversed_search) or stalled >= 2:
                     if reversed_search:
+                        self._sdk_selection_unverified = True
                         logger.warning('Account list searched in both directions without a match')
                         return False
                     logger.info('Account list boundary reached; search earlier saved accounts')
@@ -416,6 +413,7 @@ class LoginAccount(BaseTask, SwitchAccountAssets):
                     previous_visible = visible
                 swipes += 1
                 if swipes >= 40:
+                    self._sdk_selection_unverified = True
                     logger.warning('Account list reached its end; [ %s ] was not found', accountInfo.account)
                     self.device.click_record_clear()
                     return False
@@ -462,6 +460,7 @@ class LoginAccount(BaseTask, SwitchAccountAssets):
             return False
 
         #
+        identity = SdkIdentity(accountInfo, self.__dict__.get("sdk_login_roster", ()))
         isAccountLogon = False
         isCharacterSelected = False
         user_center_attempts = 0
@@ -513,7 +512,7 @@ class LoginAccount(BaseTask, SwitchAccountAssets):
                     logger.error("param account is None,cannot switch account")
                     return False
                 # 当前选择账号不是account
-                if not accountInfo.is_account_alias(self.O_SA_ACCOUNT_ACCOUNT_SELECTED.ocr_single(self.device.image).strip()):
+                if not identity.direct(self.O_SA_ACCOUNT_ACCOUNT_SELECTED.ocr_single(self.device.image).strip()):
                     # 没有找到account
                     if not self.selectAccount(accountInfo):
                         self.close_account_selector()
@@ -533,7 +532,7 @@ class LoginAccount(BaseTask, SwitchAccountAssets):
                 # 如果当前已登录用户就是account
                 ocrRes = self.O_SA_LOGIN_FORM_USER_CENTER_ACCOUNT.ocr_single(self.device.image)
                 # NOTE 由于邮箱账号@符号极易被误识别为其他,故对账号信息做预处理 便于比对
-                if (accountInfo.account is None) or accountInfo.account == "" or accountInfo.is_account_alias(ocrRes):
+                if (accountInfo.account is None) or accountInfo.account == "" or identity.direct(ocrRes):
                     logger.info("current is the account we want:ocr result %s", ocrRes)
                     isAccountLogon = True
                     # A close button that refuses to disappear must not be clicked

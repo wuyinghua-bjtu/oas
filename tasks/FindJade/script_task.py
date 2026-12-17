@@ -21,6 +21,14 @@ def recovery_requires_rescan(account_scanned, sender_pending):
     return not account_scanned or bool(sender_pending)
 
 
+class PendingSdkSelection(Exception):
+    """The saved row was not confirmed. Keep this account pending, without relaunching."""
+
+    def __init__(self, account):
+        super().__init__('SDK 已选账号未核实')
+        self.account = account
+
+
 class ScriptTask(GameUi, FindJadeAssets):
     fade_conf: FindJade= None
 
@@ -33,6 +41,17 @@ class ScriptTask(GameUi, FindJadeAssets):
         return (now - timedelta(days=1)).replace(hour=18, minute=0, second=0, microsecond=0)
 
     def run(self):
+        global SwitchAccount
+        from tasks.Restart import login
+        from tasks.Component.SwitchAccount import exit_game, login_account, switch_account
+        importlib.reload(login)
+        from tasks.Component.SwitchAccount import sdk_identity
+        importlib.reload(sdk_identity)
+        importlib.reload(login_account)
+        importlib.reload(exit_game)
+        importlib.reload(switch_account)
+        SwitchAccount = switch_account.SwitchAccount
+        logger.info('FindJade SDK checks loaded: sdk-selected-domain-v4, sdk-retry-v3')
         from tasks.GameUi import courtyard_templates
         importlib.reload(courtyard_templates)
         # The scheduler reloads this task file, but imported adapters remain cached
@@ -49,6 +68,13 @@ class ScriptTask(GameUi, FindJadeAssets):
         self.sender_recovery_attempts = {}
         try:
             self.run_find_jade()
+        except PendingSdkSelection as pending:
+            self.report_status = '已选账号待核验，保留本周期进度，1 分钟后重试'
+            self.cooperation_report.account_status(pending.account, self.report_status)
+            logger.warning('FindJade SDK selection deferred for %s without restart: sdk-retry-v3',
+                           pending.account.character)
+            self.next_run('FindJade', success=False)
+            raise TaskEnd('FindJade') from pending
         except RequestHumanTakeover:
             self.report_status = '需要人工处理（仅包含已识别结果）'
             raise
@@ -198,6 +224,8 @@ class ScriptTask(GameUi, FindJadeAssets):
                 self.cooperation_report.account_status(accountInfo, '战斗失败，协作待完成；继续扫描其他账号')
                 deferred_accounts.add(account_index)
                 logger.warning('Sender battle failed for %s; preserved pending work without retry', accountInfo.character)
+            except PendingSdkSelection:
+                raise
             except RequestHumanTakeover:
                 self.cooperation_report.account_status(accountInfo, '需要人工处理')
                 raise
@@ -272,6 +300,10 @@ class ScriptTask(GameUi, FindJadeAssets):
         for attempt in range(2):
             try:
                 switcher=SwitchAccount(self.config,self.device,account)
+                # Other tasks reuse this method and own their recovery policy.
+                switcher.defer_unverified_sdk = isinstance(self, ScriptTask)
+                if switcher.defer_unverified_sdk and self.fade_conf is not None:
+                    switcher.sdk_login_roster = self.fade_conf.sup_account_list
                 # Bound unknown-page recovery clicks for this account switch.
                 close_unknown=switcher.try_close_unknown_page
                 close_count=[0]
@@ -295,6 +327,8 @@ class ScriptTask(GameUi, FindJadeAssets):
                     switcher.O_SA_SELECT_SVR_CHARACTER_LIST=black_gold.SupportCharacterList(account.character,account.svr)
                 if switcher.switchAccount(skip_harvest=True):
                     return True
+                if switcher.defer_unverified_sdk and getattr(switcher, '_sdk_selection_unverified', False) is True:
+                    raise PendingSdkSelection(account)
                 if not attempt:
                     logger.warning('Could not identify %s; retrying the same account once', account.character)
                     continue
@@ -333,6 +367,8 @@ class ScriptTask(GameUi, FindJadeAssets):
                     logger.warning('Account %s recovered after re-running the switch (%s/2)',
                                    account.character, attempt + 1)
                     return True
+            except PendingSdkSelection:
+                raise
             except Exception as error:
                 logger.warning('Switch retry %s did not recover %s: %s: %s',
                                attempt + 1, account.character, type(error).__name__, error)
@@ -346,6 +382,8 @@ class ScriptTask(GameUi, FindJadeAssets):
             if self.switch_support_account(account):
                 logger.warning('Account %s recovered after game restart', account.character)
                 return True
+        except PendingSdkSelection:
+            raise
         except Exception as error:
             logger.warning('Game restart recovery failed for %s: %s: %s',
                            account.character, type(error).__name__, error)
@@ -440,7 +478,7 @@ class ScriptTask(GameUi, FindJadeAssets):
             else:
                 self.set_next_run(task, server=False, target=now.replace(hour=5, minute=minute, second=0, microsecond=0) + timedelta(days=1))
         else:
-            self.set_next_run(task, server=False, target=now + timedelta(minutes=10))
+            self.set_next_run(task, server=False, target=now + timedelta(minutes=1))
 
 
 if __name__ == '__main__':

@@ -109,6 +109,7 @@ class SwitchAccount(LoginAccount, ExitGame, GameUi, SwitchAccountAssets):
         # 网络较差时，登录页的服务器/角色列表会长时间加载不出来。
         # 这种情况不需要重启游戏，原样再执行一遍切号动作即可。
         login_ok = False
+        self._sdk_selection_unverified = False
         for attempt in range(3):
             if attempt:
                 logger.warning('Login page did not load; re-run the account switch action (%s/3)', attempt + 1)
@@ -125,6 +126,10 @@ class SwitchAccount(LoginAccount, ExitGame, GameUi, SwitchAccountAssets):
                 login_ok = False
             if login_ok:
                 break
+            if self._sdk_selection_unverified and self.__dict__.get('defer_unverified_sdk') is True:
+                # The selector already re-read the row. A network retry here
+                # would repeat an identity check as if the page had timed out.
+                return False
         if not login_ok:
             return False
         logger.info("%s login suc", self.to_account_info.character)
