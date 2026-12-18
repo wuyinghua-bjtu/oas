@@ -17,13 +17,13 @@ from module.atom.swipe import RuleSwipe
 from module.base.timer import Timer
 from module.config.config import Config
 from module.device.device import Device
-from module.exception import ScriptError, GameSessionExpiredError, RequestHumanTakeover
+from module.exception import GameSessionExpiredError, RequestHumanTakeover
 from module.logger import logger
 from module.ocr.base_ocr import OcrMode
 from tasks.Component.Costume.costume_base import CostumeBase
 from tasks.Component.config_base import Time
 from tasks.GlobalGame.assets import GlobalGameAssets
-from tasks.GlobalGame.config_emergency import FriendInvitation
+from tasks.GlobalGame.cooperation import CooperationInvitation
 from typing import Union
 
 
@@ -66,59 +66,27 @@ class BaseTask(GlobalGameAssets, CostumeBase):
         游戏界面突发异常检测
         :return: 没有出现返回False, 其他True
         """
-        image = self.device.image
-        accept_button = next((button for button in (self.I_G_ACCEPT, self.I_G_ACCEPT_NEW)
-                              if self.appear(button)), None)
+        invitation = CooperationInvitation(self.device.image, self.appear)
+        accept_button = invitation.accept
         if accept_button is None:
             return False
-        reject_button = self.I_G_REJECT_NEW if accept_button is self.I_G_ACCEPT_NEW else self.I_G_REJECT
         logger.info('Invitation appearing')
-        invite_type = self.config.global_game.emergency.friend_invitation
         detect_record = self.device.detect_record
-        match invite_type:
-            case FriendInvitation.ACCEPT:
-                logger.info(f"Accept friend invitation")
-                click_button = accept_button
-            case FriendInvitation.REJECT:
-                logger.info(f"Reject friend invitation")
-                click_button = reject_button
-            case FriendInvitation.ONLY_JADE:
-                # 勾协
-                logger.info(f"Only accept jade invitation")
-                if self.appear(self.I_G_JADE):
-                    click_button = accept_button
-                else:
-                    click_button = self.I_G_IGNORE
-            case FriendInvitation.JADE_AND_FOOD | FriendInvitation.JADE_FOOD_AND_REALWORLD:
-                # 如果是接受勾协和粮协
-                decision = self._wanted_cooperation_invitation(invite_type == FriendInvitation.JADE_FOOD_AND_REALWORLD)
-                if decision is None:
-                    if preserve_unknown:
-                        # Idle polling can safely retry the same untouched
-                        # invitation on the next frame instead of exiting OAS.
-                        now = time()
-                        if now - getattr(self, '_unknown_cooperation_last_log', 0) >= 60:
-                            self._unknown_cooperation_last_log = now
-                            self.device.save_screenshot(genre='unrecognized_cooperation', interval=60)
-                            logger.warning('Unknown cooperation invitation preserved; idle monitoring will retry')
-                        return False
-                    self.device.save_screenshot(genre='unrecognized_cooperation', interval=1)
-                    logger.error('Cooperation invitation could not be classified; preserved without ignoring it')
-                    raise RequestHumanTakeover('Unknown cooperation reward; invitation preserved')
-                if decision:
-                    logger.info('Cooperation decision: accept (%s)', self._cooperation_invitation_reason)
-                    click_button = accept_button
-                else:
-                    logger.info('Cooperation decision: ignore (%s)', self._cooperation_invitation_reason)
-                    click_button = self.I_G_IGNORE
-            case FriendInvitation.IGNORE:
-                # 如果是忽略
-                logger.info(f"Ignore friend invitation")
-                click_button = self.I_G_IGNORE
-            case _:
-                raise ScriptError(f'Unknown friend invitation type: {invite_type}')
-        if not click_button:
-            raise ScriptError(f'Unknown click button type: {invite_type}')
+        click_button, reason = invitation.choose(self.config.global_game.emergency.friend_invitation)
+        if click_button is None:
+            if preserve_unknown:
+                now = time()
+                if now - getattr(self, '_unknown_cooperation_last_log', 0) >= 60:
+                    self._unknown_cooperation_last_log = now
+                    self.device.save_screenshot(genre='unrecognized_cooperation', interval=60)
+                    logger.warning('Unknown cooperation invitation preserved; idle monitoring will retry')
+                return False
+            self.device.save_screenshot(genre='unrecognized_cooperation', interval=1)
+            logger.error('Cooperation invitation could not be classified; preserved without ignoring it')
+            raise RequestHumanTakeover('Unknown cooperation reward; invitation preserved')
+        action = ('accept' if click_button is accept_button else
+                  'reject' if click_button is invitation.reject else 'ignore')
+        logger.info('Cooperation decision: %s (%s)', action, reason)
         # A single missing template frame is not evidence that an invitation
         # was accepted. Require an actual click and a stable disappearance;
         # preserve screenshots so the board can be checked separately.
@@ -163,36 +131,6 @@ class BaseTask(GlobalGameAssets, CostumeBase):
         if click_button == accept_button:
             self.set_next_run(task='WantedQuests', target=datetime.now().replace(microsecond=0))
         return True
-
-    def _wanted_cooperation_invitation(self, include_realworld=False):
-        # Real-world shares have a blue 享 badge, not the literal text 现世.
-        # Classify their category before applying ordinary reward filters.
-        if self.appear(self.I_G_REALWORLD_SHARE):
-            self._cooperation_invitation_reason = 'real-world blue share badge recognized'
-            return bool(include_realworld)
-        if any(self.appear(asset) for asset in (self.I_G_JADE, self.I_G_CAT_FOOD, self.I_G_DOG_FOOD)):
-            self._cooperation_invitation_reason = 'jade or food reward recognized'
-            return True
-        if not hasattr(self, '_realworld_invitation_ocr'):
-            self._realworld_invitation_ocr = RuleOcr(
-                roi=(400,150,390,310), area=(400,150,390,310), mode='Single',
-                method='Default', keyword='', name='realworld_cooperation_invitation')
-        text = self._realworld_invitation_ocr.ocr_single(self.device.image) or ''
-        text = ''.join(text.split())
-        if '食材采集' in text:
-            self._cooperation_invitation_reason = 'food cooperation title recognized'
-            return True
-        if '现世' in text:
-            self._cooperation_invitation_reason = 'real-world cooperation title recognized'
-            return bool(include_realworld)
-        if self.appear(self.I_G_SUSHI):
-            self._cooperation_invitation_reason = 'ordinary stamina cooperation ignored'
-            return False
-        if self.appear(self.I_G_GOLD):
-            self._cooperation_invitation_reason = 'ordinary gold cooperation ignored'
-            return False
-        self._cooperation_invitation_reason = 'unrecognized reward'
-        return None
 
     def handle_remote_login_dialog(self):
         """Confirm only the specific session-loss dialog, then unwind the task."""
