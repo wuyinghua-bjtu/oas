@@ -5,6 +5,8 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from module.atom.ocr import RuleOcr
+
 _ROOT = Path(__file__).parent / 'wq'
 
 
@@ -40,6 +42,28 @@ def completed_reward_button(rgb_image):
         return None
     return (100 + point[0] + template.shape[1] // 2,
             350 + point[1] + template.shape[0] // 2)
+
+
+def wanted_reward_visible(rgb_image):
+    if not isinstance(rgb_image, np.ndarray) or rgb_image.shape[:2] != (720, 1280):
+        return False
+    for box, expected, name in (
+            ((450, 175, 380, 130), '获得奖励', 'wanted_reward_title'),
+            ((540, 20, 200, 90), '悬赏封印', 'wanted_reward_board')):
+        reader = RuleOcr(roi=box, area=box, mode='Full', method='Default', keyword='', name=name)
+        if not any(''.join(row.ocr_text.split()).replace('賞', '赏') == expected
+                   for row in reader.detect_and_ocr(rgb_image)):
+            return False
+    # Leave room above the item frames. The tighter crop cuts through their
+    # borders and can lose the small quantity on a two-item reward.
+    for box in ((485, 295, 320, 145), (500, 330, 280, 120)):
+        reader = RuleOcr(roi=box, area=box, mode='Full', method='Default',
+                         keyword='', name='wanted_reward_quantity')
+        rows = reader.detect_and_ocr(rgb_image)
+        if rows:
+            return any(row.ocr_text.strip().isascii() and row.ocr_text.strip().isdigit()
+                       and 1 <= len(row.ocr_text.strip()) <= 6 for row in rows)
+    return False
 
 
 def sealed_page_has_next(rgb_image):

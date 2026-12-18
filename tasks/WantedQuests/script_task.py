@@ -14,6 +14,7 @@ from module.atom.ocr import RuleOcr
 from module.base.timer import Timer
 from module.exception import TaskEnd, GameStuckError, GamePageUnknownError
 from module.logger import logger
+from tasks.base_task import BaseTask
 from tasks.Component.Costume.config import MainType
 from tasks.Component.GeneralBattle.general_battle import GeneralBattle
 from tasks.Component.GeneralBattle.config_general_battle import GeneralBattleConfig
@@ -24,12 +25,13 @@ from tasks.WantedQuests.assets import WantedQuestsAssets
 from tasks.WantedQuests.config import CooperationType, CooperationSelectMask
 from tasks.WantedQuests.explore import WQExplore, ExploreWantedBoss
 from importlib import reload
-from tasks.WantedQuests import board_state
+from tasks.WantedQuests import board_guard, board_state
 
 # Task modules are loaded afresh for each scheduled run, but support modules
 # remain cached in the long-running worker. Refresh this small vision module so
 # updated board templates take effect without interrupting other tasks.
 board_state = reload(board_state)
+board_guard = reload(board_guard)
 sealed_page_has_next = board_state.sealed_page_has_next
 sealed_page_is_last = board_state.sealed_page_is_last
 completed_reward_button = board_state.completed_reward_button
@@ -68,6 +70,10 @@ class SecretSpeedEncountered(Exception):
     """A bounty route entered a secret speed challenge."""
 
 
+class RewardUnconfirmed(Exception):
+    """A submitted claim stayed visible, so do not repeat pre-work this run."""
+
+
 class ScriptTask(WQExplore, SecretScriptTask, WantedQuestsAssets):
     I_SECRET_SPEED = RuleImage(roi_front=(1002,140,159,218), roi_back=(1002,140,159,218), threshold=0.8, method='Template matching', file='./tasks/WantedQuests/wq/wq_secret_speed.png')
     I_TRACE_ENABLE_CURRENT = RuleImage(roi_front=(1146,598,79,76), roi_back=(1100,570,150,130), threshold=0.8, method='Template matching', file='./tasks/WantedQuests/wq/wq_trace_enable_current.png')
@@ -75,11 +81,23 @@ class ScriptTask(WQExplore, SecretScriptTask, WantedQuestsAssets):
     I_DETAIL_TRACED_CURRENT = RuleImage(roi_front=(1147,556,79,76), roi_back=(1110,530,135,125), threshold=0.8, method='Template matching', file='./tasks/WantedQuests/wq/wq_detail_traced_current.png')
     def preset_already_equipped(self):
         return SwitchSoul.preset_already_equipped(self)
+    def ui_reward_appear_click(self, screenshot=False):
+        if BaseTask.ui_reward_appear_click(self, screenshot=screenshot):
+            return True
+        if not board_state.wanted_reward_visible(self.device.image):
+            return False
+        self.screenshot()
+        if not board_state.wanted_reward_visible(self.device.image):
+            return False
+        self.device.click(950, 350, control_name='wanted_verified_reward_close')
+        logger.info('双帧确认悬赏获得奖励弹窗，关闭后复核悬赏板')
+        return True
     want_strategy_excluding: list[list] = []  # 不需要执行的
     # 追踪界面(显示"前往"按钮的界面,左上角位置,神秘任务不好使)显示以下名称时,任务不再执行
     unwanted_boss_name_list: list = []
 
     def run(self):
+        logger.info('WantedQuests loaded: board-entry-guard-v8')
         self._secret_speed_excluded = set()
         self.want_strategy_excluding = []
         self.unwanted_boss_name_list = []
@@ -106,6 +124,11 @@ class ScriptTask(WQExplore, SecretScriptTask, WantedQuestsAssets):
                           else self.pre_work())
                 if preSuc:
                     break
+            except RewardUnconfirmed as error:
+                logger.warning(str(error))
+                self.set_next_run(task='WantedQuests', finish=True, server=False,
+                                  target=datetime.now() + timedelta(minutes=30))
+                raise TaskEnd('WantedQuests')
             except (GameStuckError, GamePageUnknownError) as error:
                 logger.warning(f'悬赏前置恢复第 {attempt + 1}/3 次：{error}')
             if attempt < 2:
@@ -230,11 +253,13 @@ class ScriptTask(WQExplore, SecretScriptTask, WantedQuestsAssets):
         :return:
         """
         self._wanted_board_complete = False
+        guard = board_guard.BoardGuard()
         self.screenshot()
         board_visible = any(self.appear(asset) for asset in (
             self.I_TRACE_DISABLE, self.I_TRACE_DISABLE_CURRENT,
             self.I_TRACE_ENABLE, self.I_TRACE_ENABLE_CURRENT, self.I_DETAIL_TRACED_CURRENT))
-        if not board_visible:
+        if not (board_visible or board_guard.board_header(self.device.image)
+                or board_guard.overlay(self.device.image)):
             self.ui_get_current_page()
             if not self.ui_goto(page_main):
                 return False
@@ -242,7 +267,7 @@ class ScriptTask(WQExplore, SecretScriptTask, WantedQuestsAssets):
         sealed_pages_turned = 0
         last_page_turn = 0.0
         last_reward_click = 0.0
-        reward_clicks = 0
+        pending_reward = None
         sealed_previous_frame = None
         sealed_unchanged = 0
         board_deadline = Timer(90).start()
@@ -252,25 +277,39 @@ class ScriptTask(WQExplore, SecretScriptTask, WantedQuestsAssets):
                 logger.warning('悬赏板前置等待超时，不将未识别界面记为完成')
                 self.device.save_screenshot(genre='wanted_quests_board_timeout', interval=0)
                 return False
+            if guard.recover(self):
+                done_timer.reset()
+                continue
             if self.ui_reward_appear_click():
                 logger.info('关闭悬赏领奖弹窗')
+                pending_reward = None
+                done_timer.reset()
                 sleep(.5)
                 continue
             reward_button = completed_reward_button(self.device.image)
             if reward_button:
-                if monotonic() - last_reward_click >= 3:
-                    if reward_clicks >= 3:
-                        logger.warning('悬赏领奖按钮重复出现，稍后重试')
+                sleep(.4)
+                self.screenshot()
+                fresh = self.device.image
+                if (completed_reward_button(fresh) != reward_button
+                        or board_guard.board_header(fresh) == 'dim' or board_guard.overlay(fresh)):
+                    logger.info('悬赏领取按钮或前景页面变化，丢弃旧坐标')
+                    continue
+                if pending_reward == reward_button:
+                    if monotonic() - last_reward_click >= 8:
                         self.device.save_screenshot(genre='wanted_reward_unconfirmed', interval=0)
-                        return False
+                        raise RewardUnconfirmed('悬赏领取后按钮持续未变化，保留任务，避免重复提交')
+                else:
                     logger.info('领取已完成的悬赏奖励')
                     self.device.click(*reward_button, control_name='wanted_completed_reward')
                     last_reward_click = monotonic()
-                    reward_clicks += 1
+                    pending_reward = reward_button
                     done_timer.reset()
                 sleep(.3)
                 continue
-            reward_clicks = 0
+            if board_guard.board_header(self.device.image) == 'dim':
+                sleep(.4)
+                continue
             if board_state.four_sealed_cards_visible(self.device.image):
                 frame = self.device.image[240:435, 100:1170].copy()
                 if sealed_previous_frame is not None:
@@ -303,9 +342,7 @@ class ScriptTask(WQExplore, SecretScriptTask, WantedQuestsAssets):
                     continue
                 self._wanted_board_complete = sealed_page_is_last(self.device.image)
                 break
-            if self.appear_then_click(self.I_WQ_SEAL, interval=1):
-                continue
-            if self.appear_then_click_multi_scale(self.I_WQ_DONE,scale_range=(0.8, 1.2) ,interval=1):
+            if guard.enter(self):
                 continue
             if self.appear_then_click(self.I_TRACE_ENABLE, interval=1):
                 continue
@@ -354,6 +391,7 @@ class ScriptTask(WQExplore, SecretScriptTask, WantedQuestsAssets):
         return True
 
     def open_cooperation_board(self):
+        guard = board_guard.BoardGuard()
         #
         if self.ui_get_current_page() != page_main:
             self.ui_goto(page_main)
@@ -364,11 +402,12 @@ class ScriptTask(WQExplore, SecretScriptTask, WantedQuestsAssets):
             if monotonic() >= deadline:
                 raise GameStuckError('Timed out opening cooperation quest board')
             self.screenshot()
+            if guard.recover(self):
+                done_timer.reset()
+                continue
             if self.appear(self.I_TRACE_ENABLE) or self.appear(self.I_TRACE_DISABLE):
                 break
-            if self.appear_then_click(self.I_WQ_SEAL, interval=1):
-                continue
-            if self.appear_then_click_multi_scale(self.I_WQ_DONE,scale_range=(0.8, 1.2), interval=1):
+            if guard.enter(self):
                 continue
             if self.special_main and self.click(self.C_SPECIAL_MAIN, interval=3):
                 logger.info('Click special main left to find wanted quests')
