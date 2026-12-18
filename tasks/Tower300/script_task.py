@@ -7,6 +7,7 @@ from module.exception import TaskEnd
 from module.logger import logger
 from tasks.Tower300.battle_loop import BattleLoop
 from tasks.Tower300.device import DisplayUnavailable, TowerDevice
+from tasks.Tower300.handoff import consume_handoff
 from tasks.Tower300.invitations import TowerInvitations
 from tasks.Tower300.vision import Recognition
 
@@ -29,6 +30,10 @@ class ScriptTask:
         vision = Recognition()
         self.device = TowerDevice(self.config)
         self.device.require_exclusive()
+        loop.completed = consume_handoff(self.config.config_name, self.device.settings, rounds)
+        self.current_count = loop.completed
+        if loop.completed:
+            logger.info('爬塔300接续已结算进度 %s/%s，等待重新确认页面', loop.completed, rounds or '无限')
         lost_frames = 0
         cancelled_clicks = 0
         logger.info(f'爬塔300启动，目标局数：{rounds or "无限"}，协作处理 tower-invite-v1')
