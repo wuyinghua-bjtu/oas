@@ -15,6 +15,7 @@ from module.exception import TaskEnd
 
 from tasks.GameUi.game_ui import GameUi
 from tasks.Utils.config_enum import ShikigamiClass
+from tasks.KekkaiUtilize import foster_entry
 from tasks.KekkaiUtilize.assets import KekkaiUtilizeAssets
 from tasks.KekkaiUtilize.config import UtilizeRule, SelectFriendList
 from tasks.KekkaiUtilize.utils import CardClass, target_to_card_class
@@ -47,6 +48,7 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
         name='kekkai_main_guild_label')
 
     def run(self):
+        logger.info('KekkaiUtilize loaded: verified-foster-entry-v15')
         con = self.config.kekkai_utilize.utilize_config
         self.ui_get_current_page()
         self._goto_guild_or_retry()
@@ -699,15 +701,60 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
             return False
         time.sleep(0.5)
 
-        # 点"确定"按钮执行搜索
-        self.screenshot()
-        if self._friend_search_text((220, 162, 270, 48)) != name:
-            logger.warning('Friend search input was not verified')
-            return False
-        self.device.click(577, 187, control_name='UTILIZE_SEARCH_CONFIRM')
-        time.sleep(1.5)
-        logger.info(f'Searched friend: {name} on {friend_list}')
-        return True
+        return self._submit_friend_search(name)
+
+    def _submit_friend_search(self, name):
+        button_roi = (530, 160, 95, 55)
+        input_roi = (220, 162, 270, 48)
+        rows_roi = (310, 220, 285, 345)
+        button_reader = RuleOcr(roi=button_roi, area=button_roi, mode='Full', method='Default',
+                                keyword='', name='utilize_search_button')
+        rows_reader = RuleOcr(roi=rows_roi, area=rows_roi, mode='Full', method='Default',
+                              keyword='', name='utilize_search_feedback')
+
+        def read_rows():
+            return [str(row.ocr_text).strip() for row in rows_reader.detect_and_ocr(self.device.image)
+                    if str(row.ocr_text).strip()]
+
+        baseline_count = None
+        previous_count = None
+        for _ in range(2):
+            self.screenshot()
+            if self._friend_search_text(input_roi) != name:
+                return False
+            buttons = [row for row in button_reader.detect_and_ocr(self.device.image)
+                       if ''.join(str(row.ocr_text).split()) == '搜索'
+                       and row.box is not None and len(row.box) == 4]
+            if len(buttons) != 1:
+                return False
+            box = buttons[0].box
+            point = tuple(int(sum(vertex[axis] for vertex in box) / len(box) + button_roi[axis])
+                          for axis in (0, 1))
+            if not (button_roi[0] <= point[0] < button_roi[0] + button_roi[2]
+                    and button_roi[1] <= point[1] < button_roi[1] + button_roi[3]):
+                return False
+            if baseline_count is None:
+                baseline_count = read_rows().count(name)
+            self.device.tap_active_app_display(*point)
+            logger.info('Tapped OCR-confirmed friend search button at %s; checking result', point)
+            for _ in range(3):
+                time.sleep(0.6)
+                self.screenshot()
+                rows = read_rows()
+                count = rows.count(name)
+                # A pinned recent row can remain above the filtered results.
+                # Changes to its label, server name or a prefix match do not
+                # prove a new exact result. Require a stable increase when
+                # an exact row was already visible or the recent list remains.
+                needs_repeat = baseline_count > 0 or any(text.startswith('最近') for text in rows)
+                if count > baseline_count and (not needs_repeat or count == previous_count):
+                    logger.info('Friend search returned exact rows for %s: %d -> %d',
+                                name, baseline_count, count)
+                    return True
+                previous_count = count
+        logger.warning('No new exact row after verified search tap for %s', name)
+        self.device.save_screenshot(genre='kekkai_named_search_no_result', interval=0)
+        return None
 
     def _friend_search_text(self, roi):
         reader = RuleOcr(roi=roi, area=roi, mode='Full', method='Default',
@@ -915,9 +962,8 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
         self.utilize_add_count = 0
         logger.info('开始执行进入结界蹭卡流程')
         self.screenshot()
-        # The refreshed button shifted three pixels left of the legacy ROI.
-        self.device.click(879, 565, control_name='UTILIZE_ENTER_REALM')
-        time.sleep(1)
+        if not foster_entry.enter(self):
+            return False
         wait_timer = Timer(60)
         wait_timer.start()
         direct_selection = False
@@ -925,6 +971,9 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
         foster_entrance_clicked = False
         while 1:
             self.screenshot()
+            if foster_entry.panel_visible(self):
+                logger.warning('好友列表仍在前景，终止本次选式神')
+                return False
             if foster_entrance_clicked and self.in_shikigami_growth():
                 logger.info('Friend foster selection page appeared after clicking 寄')
                 direct_selection = True
@@ -936,7 +985,7 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
                 # actual shikigami-selection page.
                 time.sleep(1)
                 self.screenshot()
-                if self.in_foster_selection():
+                if not foster_entry.panel_visible(self) and self.in_foster_selection():
                     logger.info('Friend foster shikigami selection page appeared')
                     direct_selection = True
                     break
@@ -978,9 +1027,6 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
                 self.wait_until_stable(self.I_CHECK_FRIEND_REALM_3)
                 logger.info('Appear enter friend realm button')
                 break
-            if self.appear_then_click(self.I_U_ENTER_REALM, interval=2.5):
-                time.sleep(0.5)
-                continue
             if wait_timer.reached():
                 self.save_image(wait_time=0, push_flag=False, content='进入好友结界超时', image_type='png')
                 logger.warning('Appear friend realm timeout')
@@ -990,6 +1036,8 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
         # 判断好友的有两个位置还是一个坑位
         stop_image = None
         self.screenshot()
+        if foster_entry.panel_visible(self):
+            return False
         if direct_selection:
             logger.info('Directly entered shikigami selection')
             stop_image = self.I_RS_RECORDS_SHIKI
