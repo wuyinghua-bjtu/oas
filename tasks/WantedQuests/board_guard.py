@@ -42,6 +42,48 @@ def overlay(image):
     return None
 
 
+def sidebar_reward(task):
+    """Claim once on the map. A brief reward can disappear without a tap."""
+    task.screenshot()
+    if not task.appear(task.I_CHECK_EXPLORATION) or not task.appear_then_click(task.I_WQ_BOX):
+        return False
+    box = (450, 175, 380, 130)
+    title = RuleOcr(roi=box, area=box, mode='Full', method='Default',
+                    keyword='', name='wanted_map_reward')
+    clear = confirmed = 0
+    dismissed = seen = False
+    deadline = monotonic() + 16
+    while monotonic() < deadline:
+        sleep(.35)
+        task.screenshot()
+        image = task.device.image
+        on_map = task.appear(task.I_CHECK_EXPLORATION)
+        visible = any(''.join(row.ocr_text.split()) == '获得奖励'
+                      for row in title.detect_and_ocr(image))
+        if visible:
+            seen = True
+            clear = 0
+            if not dismissed and on_map and board_state.reward_quantity_visible(image):
+                confirmed += 1
+                if confirmed >= 2:
+                    task.device.click(950, 350, control_name='wanted_map_reward_close')
+                    dismissed = True
+            else:
+                confirmed = 0
+            continue
+        confirmed = 0
+        if on_map and (seen or not task.appear(task.I_WQ_BOX)):
+            clear += 1
+            if clear >= 2:
+                logger.info('悬赏侧栏奖励画面已退出，重新读取地图进度')
+                return True
+        else:
+            clear = 0
+    task.device.save_screenshot(genre='wanted_map_reward_uncertain', interval=0)
+    logger.warning('悬赏侧栏领奖后未能确认返回地图，不重复点击宝箱')
+    return False
+
+
 class BoardGuard:
     def __init__(self):
         self.next_entry = 0

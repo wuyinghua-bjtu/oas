@@ -97,7 +97,7 @@ class ScriptTask(WQExplore, SecretScriptTask, WantedQuestsAssets):
     unwanted_boss_name_list: list = []
 
     def run(self):
-        logger.info('WantedQuests loaded: board-entry-guard-v8')
+        logger.info('WantedQuests loaded: board-entry-guard-v9')
         self._secret_speed_excluded = set()
         self.want_strategy_excluding = []
         self.unwanted_boss_name_list = []
@@ -174,7 +174,10 @@ class ScriptTask(WQExplore, SecretScriptTask, WantedQuestsAssets):
                 return not self._wanted_blocked_rows
             if self.appear(self.I_WQ_BOX):
                 logger.info("get reward")
-                self.ui_get_reward(self.I_WQ_BOX)
+                if strict:
+                    self.ui_get_reward(self.I_WQ_BOX)
+                elif not board_guard.sidebar_reward(self):
+                    return False
                 continue
             if self.appear(self.I_TREASURE_BOX_CLICK):
                 logger.info("get treasure")

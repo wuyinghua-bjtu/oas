@@ -107,3 +107,32 @@ class BoardGuardTests(unittest.TestCase):
             with self.assertRaises(RewardUnconfirmed):
                 ScriptTask.pre_work(task)
         task.device.click.assert_called_once_with(778, 417, control_name='wanted_completed_reward')
+
+    def run_sidebar(self, titles, quantities, on_map=True):
+        task = self.task
+        task.appear.side_effect = lambda asset: asset is task.I_CHECK_EXPLORATION and on_map
+        task.appear_then_click.return_value = True
+        with patch.object(guard, 'RuleOcr') as reader, patch.object(
+                board_state, 'reward_quantity_visible', side_effect=quantities):
+            reader.return_value.detect_and_ocr.side_effect = [
+                [Mock(ocr_text='获得奖励')] if value else [] for value in titles]
+            return guard.sidebar_reward(task)
+
+    def test_brief_map_reward_disappears_without_another_click(self):
+        self.assertTrue(self.run_sidebar([True, False, False], [True]))
+        self.task.appear_then_click.assert_called_once_with(self.task.I_WQ_BOX)
+        self.task.device.click.assert_not_called()
+
+    def test_persistent_map_reward_requires_two_confirmations(self):
+        self.assertTrue(self.run_sidebar([True] * 5 + [False, False], [True, False, True, True]))
+        self.task.appear_then_click.assert_called_once()
+        self.task.device.click.assert_called_once_with(950, 350, control_name='wanted_map_reward_close')
+
+    def test_sidebar_requires_map_and_does_not_replay_unknown_click(self):
+        self.assertFalse(self.run_sidebar([], [], on_map=False))
+        self.task.appear_then_click.assert_not_called()
+        with patch.object(guard, 'monotonic', side_effect=[0, 1, 20]):
+            self.assertFalse(self.run_sidebar([True], [False]))
+        self.task.appear_then_click.assert_called_once()
+        self.task.device.click.assert_not_called()
+        self.task.device.save_screenshot.assert_called_once()

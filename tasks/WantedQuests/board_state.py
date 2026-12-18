@@ -54,6 +54,10 @@ def wanted_reward_visible(rgb_image):
         if not any(''.join(row.ocr_text.split()).replace('賞', '赏') == expected
                    for row in reader.detect_and_ocr(rgb_image)):
             return False
+    return reward_quantity_visible(rgb_image)
+
+
+def reward_quantity_visible(rgb_image):
     # Leave room above the item frames. The tighter crop cuts through their
     # borders and can lose the small quantity on a two-item reward.
     for box in ((485, 295, 320, 145), (500, 330, 280, 120)):
