@@ -2,6 +2,7 @@
 # @author runhey
 # github https://github.com/runhey
 import asyncio
+import json
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 from fastapi import WebSocket, WebSocketDisconnect
@@ -209,7 +210,7 @@ async def websocket_endpoint(websocket: WebSocket, script_name: str):
     await script_process.connect(websocket)
 
     try:
-        await script_process.send_json(websocket, {"state": script_process.state})
+        await script_process.send_json(websocket, script_process.state_payload())
         config = mm.config_cache(script_name)
         config.get_next()
         await script_process.send_json(websocket, {"schedule": config.get_schedule_data()})
@@ -218,7 +219,7 @@ async def websocket_endpoint(websocket: WebSocket, script_name: str):
             # 初次进入，广播state schedule
             data = await websocket.receive_text()
             if data == 'get_state':
-                await script_process.broadcast_state({"state": script_process.state})
+                await script_process.send_json(websocket, script_process.state_payload())
             elif data == 'get_schedule':
                 config = mm.config_cache(script_name)
                 config.get_next()
@@ -227,6 +228,23 @@ async def websocket_endpoint(websocket: WebSocket, script_name: str):
                 await script_process.start()
             elif data == 'stop':
                 await script_process.stop()
+            elif data.startswith('{') and len(data) <= 256:
+                try:
+                    request = json.loads(data)
+                except ValueError:
+                    continue
+                if not isinstance(request, dict) or request.get('op') != 'set_paused':
+                    continue
+                run, paused = request.get('run'), request.get('paused')
+                if not isinstance(run, str) or type(paused) is not bool:
+                    continue
+                origin = websocket.headers.get('origin')
+                host = websocket.headers.get('host')
+                trusted_origin = not origin or origin in (f'http://{host}', f'https://{host}')
+                ok = trusted_origin and await script_process.set_paused(run, paused)
+                await script_process.send_json(websocket, {'pause_ack': True, 'ok': ok,
+                                                            'requested_run': run, 'requested_pause': paused,
+                                                            **script_process.state_payload()})
 
     except WebSocketDisconnect:
         logger.warning(f'[{script_name}] websocket disconnect')

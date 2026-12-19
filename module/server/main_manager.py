@@ -119,6 +119,8 @@ class MainManager(ConfigManager):
             process = getattr(script_p, '_process', None)
             if process is None or not process.is_alive():
                 continue
+            if getattr(script_p, 'intentionally_waiting', False) is True:
+                continue
             path = Path('log') / 'heartbeat' / (name + '.json')
             try:
                 heartbeat = json.loads(path.read_text(encoding='utf-8'))

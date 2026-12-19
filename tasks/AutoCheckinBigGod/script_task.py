@@ -19,6 +19,7 @@ import urllib3
 from tasks.base_task import BaseTask
 from module.logger import logger
 from module.exception import TaskEnd
+from module.server.worker_pause import checkpoint
 
 try:
     from oas_checkin_biggod import FRIDA_SERVER_XZ, ADB_PATH
@@ -45,6 +46,10 @@ _NO_WINDOW = subprocess.CREATE_NO_WINDOW if sys.platform == 'win32' else 0
 
 
 class ScriptTask(BaseTask):
+
+    def _run_external(self, command, *args, **kwargs):
+        checkpoint()
+        return command(*args, **kwargs)
 
     def run(self):
         self.gl_uid = ""
@@ -193,7 +198,7 @@ class ScriptTask(BaseTask):
         if hasattr(self, '_adb_serial') and self._adb_serial and args[0] not in ['connect', 'devices']:
             cmd.extend(['-s', self._adb_serial])
         cmd.extend(args)
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,
+        result = self._run_external(subprocess.run, cmd, capture_output=True, text=True, timeout=timeout,
                                 creationflags=_NO_WINDOW)
         return result.stdout.strip()
 
@@ -221,7 +226,7 @@ class ScriptTask(BaseTask):
             # 优先通过 ContentProvider 后台启动（不显示UI，需要 su 权限）
             logger.info('后台启动大神APP进程...')
             try:
-                subprocess.run(
+                self._run_external(subprocess.run,
                     [ADB_PATH] + (['-s', self._adb_serial] if getattr(self, '_adb_serial', None) else []) +
                     ['shell', 'su', '0', 'content', 'query', '--uri',
                      f'content://{GL_PACKAGE}.utilcode.provider/'],
@@ -460,7 +465,7 @@ class ScriptTask(BaseTask):
             cmd = [frida_exe, '-U', '-p', str(pid)]
 
         try:
-            proc = subprocess.Popen(
+            proc = self._run_external(subprocess.Popen,
                 cmd,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
@@ -508,7 +513,7 @@ class ScriptTask(BaseTask):
         marker = f'__PING_{id(proc)}_{time.monotonic_ns()}__'
         ping_js = f'console.log("{marker}"); console.log("__DONE__");\n'
         try:
-            proc.stdin.write(ping_js.encode('utf-8'))
+            self._run_external(proc.stdin.write, ping_js.encode('utf-8'))
             proc.stdin.flush()
         except (BrokenPipeError, OSError):
             return False
@@ -556,7 +561,7 @@ class ScriptTask(BaseTask):
         try:
             # 写入 stdin — 将多行 JS 压成单行（frida REPL 按行执行）
             line = script_content.replace('\n', ' ').replace('\r', '') + '\n'
-            proc.stdin.write(line.encode('utf-8'))
+            self._run_external(proc.stdin.write, line.encode('utf-8'))
             proc.stdin.flush()
         except (BrokenPipeError, OSError) as e:
             logger.warning(f'Frida REPL stdin写入失败: {e}')
@@ -609,7 +614,7 @@ class ScriptTask(BaseTask):
             else:
                 frida_cmd = [frida_exe, '-U', '-p', str(pid), '-l', script_path, '-q']
 
-            process = subprocess.Popen(
+            process = self._run_external(subprocess.Popen,
                 frida_cmd,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
@@ -777,7 +782,7 @@ Java.perform(function() {{
             db_path = f'/data/data/{GL_PACKAGE}/databases/auth'
             # 用单条字符串传给 adb shell，避免参数拆分导致 SQL 断裂
             shell_cmd = f'su 0 sqlite3 {db_path} "{sql}"'
-            result = subprocess.run(
+            result = self._run_external(subprocess.run,
                 [ADB_PATH] + (['-s', self._adb_serial] if getattr(self, '_adb_serial', None) else []) +
                 ['shell', shell_cmd],
                 capture_output=True, text=True, timeout=10, creationflags=_NO_WINDOW
@@ -924,7 +929,7 @@ Java.perform(function() {
         }
 
         try:
-            resp = self.session.post(signed_url, json=payload, headers=headers, timeout=15)
+            resp = self._run_external(self.session.post, signed_url, json=payload, headers=headers, timeout=15)
             data = resp.json()
 
             if data.get('code') == 200:
@@ -957,7 +962,7 @@ Java.perform(function() {
         payload = {"uid": self.gl_uid}
 
         try:
-            resp = self.session.post(url, json=payload, headers=self._build_headers(), timeout=15)
+            resp = self._run_external(self.session.post, url, json=payload, headers=self._build_headers(), timeout=15)
             data = resp.json()
             if data.get('code') != 200:
                 logger.warning(f'获取角色信息失败: {data.get("errmsg")}')
@@ -1036,7 +1041,7 @@ Java.perform(function() {
             "server": self.server,
         }
         try:
-            resp = self.session.post(url, json=payload, headers=self._build_headers(), timeout=15)
+            resp = self._run_external(self.session.post, url, json=payload, headers=self._build_headers(), timeout=15)
             data = resp.json()
 
             code = data.get('code')
@@ -1045,7 +1050,7 @@ Java.perform(function() {
             # Token过期，重新登录后重试
             if code != 200 and self._is_token_expired(code, msg):
                 if self._relogin():
-                    resp = self.session.post(url, json=payload, headers=self._build_headers(), timeout=15)
+                    resp = self._run_external(self.session.post, url, json=payload, headers=self._build_headers(), timeout=15)
                     data = resp.json()
                     code = data.get('code')
                     msg = data.get('errmsg', '')
@@ -1104,7 +1109,7 @@ Java.perform(function() {
 
         try:
             headers = self._build_headers(nonce)
-            resp = self.session.post(signed_url, json=payload, headers=headers, timeout=15)
+            resp = self._run_external(self.session.post, signed_url, json=payload, headers=headers, timeout=15)
             data = resp.json()
 
             code = data.get('code')
@@ -1124,7 +1129,7 @@ Java.perform(function() {
                     sign_headers["GL-Nonce"] = nonce
                     signed_url = self._frida_sign(base_url, json.dumps(payload), sign_headers)
                     if signed_url:
-                        resp2 = self.session.post(signed_url, json=payload,
+                        resp2 = self._run_external(self.session.post, signed_url, json=payload,
                                                   headers=self._build_headers(nonce), timeout=15)
                         data2 = resp2.json()
                         if data2.get('code') == 200:

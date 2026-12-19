@@ -11,6 +11,7 @@ import numpy as np
 import psutil
 import websockets
 import yaml
+from module.server.worker_pause import require_generation
 
 
 class DisplayUnavailable(RuntimeError):
@@ -95,17 +96,19 @@ class TowerDevice:
         self.display = display
         return cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
 
-    def click(self, point, *, pause=None, generation=None):
+    def click(self, point, *, pause=None, generation=None, worker_generation=0):
         self.verify_device()
         self.require_exclusive()
         if self.active_display() != self.display:
             raise RuntimeError('游戏显示器发生变化，取消本次点击')
         arguments = ('shell', 'input', '-d', str(self.display), 'tap', str(point[0]), str(point[1]))
         if pause is None:
+            require_generation(worker_generation)
             self.run(*arguments)
             return
         command = [str(self.adb), '-s', self.serial, *arguments]
         with pause.action(generation):
+            require_generation(worker_generation)
             child = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                      creationflags=subprocess.CREATE_NO_WINDOW)
         with child:

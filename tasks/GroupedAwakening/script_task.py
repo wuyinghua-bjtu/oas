@@ -136,6 +136,7 @@ def start_missing_group_game(device):
 
 def restart_black_screen_game(device):
     """Restart only this bound game once during pre-battle login recovery."""
+    from module.server.worker_pause import admit_input
     if isinstance(device, TeamDevice):
         device.validate()
     package = device.package
@@ -143,8 +144,10 @@ def restart_black_screen_game(device):
         raise GameStuckError('黑屏恢复时游戏包名不匹配，停止重启')
     prefix = [device.adb_binary, '-s', device.serial, 'shell']
     try:
+        admit_input(device)
         subprocess.run(prefix + ['am', 'force-stop', package], check=True, timeout=15,
                        creationflags=subprocess.CREATE_NO_WINDOW, capture_output=True)
+        admit_input(device, revalidate=False)
         subprocess.run(prefix + ['monkey', '-p', package, '-c', 'android.intent.category.LAUNCHER', '1'],
                        check=True, timeout=15, creationflags=subprocess.CREATE_NO_WINDOW, capture_output=True)
     except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as error:

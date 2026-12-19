@@ -9,6 +9,7 @@ from asyncio import QueueEmpty, CancelledError, Lock, sleep
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
+from uuid import uuid4
 
 HEARTBEAT_STALL_SECONDS = 1200
 
@@ -35,6 +36,7 @@ def stalled_task(heartbeat, now, stall_seconds=HEARTBEAT_STALL_SECONDS):
 from module.logger import logger
 from module.server.config_manager import ConfigManager
 from module.server.script_websocket import ScriptWSManager
+from module.server.worker_pause import WorkerPause
 
 
 class ScriptState(int, Enum):
@@ -55,7 +57,36 @@ class ScriptProcess(ScriptWSManager):
         self.state_queue = multiprocessing.Queue()
         self.state: ScriptState = ScriptState.INACTIVE
         self._process = None
+        self._pause = None
+        self._run_id = None
         self._lifecycle_lock = Lock()
+
+    @property
+    def pause_requested(self):
+        return self._pause is not None and self._pause.snapshot()[1]
+
+    @property
+    def intentionally_waiting(self):
+        return self.pause_requested or (self._pause is not None
+                                        and bool(self._pause.waiting_for_frame.value))
+
+    def state_payload(self):
+        available = self._pause is not None and self.state == ScriptState.RUNNING
+        generation, paused = self._pause.snapshot() if available else (0, False)
+        return {'state': self.state, 'pause_supported': True,
+                'run': self._run_id if available else None,
+                'paused': paused, 'pause_generation': generation,
+                'resume_waiting': available and bool(self._pause.waiting_for_frame.value)}
+
+    async def set_paused(self, run, paused):
+        async with self._lifecycle_lock:
+            if (self.state != ScriptState.RUNNING or not self._process
+                    or not self._process.is_alive() or self._pause is None
+                    or self._run_id != run):
+                return False
+            self._pause.set_paused(paused)
+            await self.broadcast_state(self.state_payload())
+            return True
 
     async def start(self):
         async with self._lifecycle_lock:
@@ -76,16 +107,18 @@ class ScriptProcess(ScriptWSManager):
         self.state_queue.cancel_join_thread()
         self.log_pipe_out, self.log_pipe_in = multiprocessing.Pipe(False)
         self.state_queue = multiprocessing.Queue()
-        self.state = ScriptState.RUNNING
-        await self.broadcast_state({"state": self.state})
+        self._pause = WorkerPause(multiprocessing.get_context())
+        self._run_id = uuid4().hex
         if self._process:
             logger.warning(f'Script {self.config_name} is initialized')
         self._process = multiprocessing.Process(target=func,
-                                                args=(self.config_name, self.state_queue, self.log_pipe_in,),
+                                                args=(self.config_name, self.state_queue, self.log_pipe_in, self._pause),
                                                 name=self.config_name,
                                                 daemon=True
                                                 )
         self._process.start()
+        self.state = ScriptState.RUNNING
+        await self.broadcast_state(self.state_payload())
 
     async def stop(self):
         async with self._lifecycle_lock:
@@ -93,7 +126,7 @@ class ScriptProcess(ScriptWSManager):
 
     async def _stop_locked(self):
         self.state = ScriptState.INACTIVE
-        await self.broadcast_state({"state": self.state})
+        await self.broadcast_state(self.state_payload())
         if self._process is None:
             logger.warning(f'Script {self.config_name} process is removed')
             return
@@ -108,6 +141,7 @@ class ScriptProcess(ScriptWSManager):
         self._process = None
 
     async def coroutine_broadcast_state(self):
+        last_status = None
         try:
             while 1:
                 if self.state == ScriptState.INACTIVE:
@@ -115,6 +149,10 @@ class ScriptProcess(ScriptWSManager):
                     continue
                 await sleep(0.1)
                 try:
+                    current = self.state_payload()
+                    if current != last_status:
+                        await self.broadcast_state(current)
+                        last_status = current
                     if self.state_queue.empty():
                         await sleep(1)
                         continue
@@ -124,6 +162,7 @@ class ScriptProcess(ScriptWSManager):
                         continue
                     if 'state' in data and data['state'] in (ScriptState.WARNING, ScriptState.INACTIVE):
                         self.state = data['state']
+                        data = {**data, **self.state_payload()}
                     await self.broadcast_state(data)
                 except QueueEmpty as e:
                     logger.warning(f'QueueEmpty: {e}')
@@ -161,7 +200,7 @@ class ScriptProcess(ScriptWSManager):
             return
 
 
-def func(config: str, state_queue: multiprocessing.Queue, log_pipe_in) -> None:
+def func(config: str, state_queue: multiprocessing.Queue, log_pipe_in, pause=None) -> None:
     def signal_handler(signum, frame):
         logger.info(f'Script {config} received signal {signum}, exiting gracefully')
         log_pipe_in.close()
@@ -188,6 +227,10 @@ def func(config: str, state_queue: multiprocessing.Queue, log_pipe_in) -> None:
         #     logger.info(f'Script {config} is running')
         #     state_queue.put({"state": ScriptState.RUNNING})
         from script import Script
+        if pause is not None:
+            from module.server.worker_pause import install
+            install(pause)
+            logger.info('Instance pause loaded: oas-instance-pause-v1')
         script = Script(config_name=config)
         script.state_queue = state_queue
         script.loop()

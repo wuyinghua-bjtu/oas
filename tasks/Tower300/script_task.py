@@ -6,6 +6,8 @@ from filelock import FileLock
 
 from module.exception import TaskEnd
 from module.logger import logger
+from module.server.worker_pause import (ObservationInterrupted, checkpoint,
+                                        current_generation, require_generation)
 from tasks.Tower300.battle_loop import BattleLoop
 from tasks.Tower300.device import DisplayUnavailable, TowerDevice
 from tasks.Tower300.handoff import consume_handoff
@@ -40,22 +42,23 @@ class ScriptTask:
             logger.info('爬塔300接续已结算进度 %s/%s，等待重新确认页面', loop.completed, rounds or '无限')
         lost_frames = 0
         cancelled_clicks = 0
-        last_generation = 0
+        last_generation = (0, 0)
         blocked = False
         logger.info(f'爬塔300启动，目标局数：{rounds or "无限"}，协作处理 tower-invite-v1')
         while True:
+            worker_generation = checkpoint()
             raw = json.loads((Path('config') / (self.config.config_name + '.json')).read_text(encoding='utf-8'))
             if not raw.get('tower_300', {}).get('scheduler', {}).get('enable', False):
                 logger.info('爬塔300开关关闭，停止；游戏和模拟器保持不变')
                 raise TaskEnd
             state = pause.state() if pause is not None else {'generation': 0, 'paused': False}
             generation = state['generation']
-            if generation != last_generation:
+            if (generation, worker_generation) != last_generation:
                 loop.after_pause()
                 invitations.reset_observation()
                 lost_frames = cancelled_clicks = 0
                 logger.info('爬塔300暂停状态变化，丢弃旧画面，保留已结算和未确认局数')
-                last_generation = generation
+                last_generation = generation, worker_generation
             if state['paused']:
                 time.sleep(.15)
                 continue
@@ -77,6 +80,8 @@ class ScriptTask:
                 'friend_invitation', self.config.global_game.emergency.friend_invitation)
             if pause is not None and pause.state()['generation'] != generation:
                 continue
+            if current_generation() != worker_generation:
+                continue
             invitation = invitations.step(image, policy)
             if invitation is not None:
                 loop.reset_observation()
@@ -85,8 +90,9 @@ class ScriptTask:
                 challenge, ended = vision.observe(image)
                 try:
                     with pause.action(generation) if pause is not None else nullcontext():
+                        require_generation(worker_generation)
                         decision = loop.step(challenge, ended, time.monotonic())
-                except StaleObservation:
+                except (StaleObservation, ObservationInterrupted):
                     continue
                 if pause is not None and blocked != loop.settlement_missing:
                     try:
@@ -105,15 +111,16 @@ class ScriptTask:
                 try:
                     if action == 'stop':
                         with pause.action(generation) if pause is not None else nullcontext():
+                            require_generation(worker_generation)
                             self.config.tower_300.scheduler.enable = False
                             self.config.save()
                         logger.info(f'爬塔300完成 {self.current_count} 局，回到准备界面停止')
                         raise TaskEnd
-                    if pause is None:
-                        self.device.click(point)
-                    else:
-                        self.device.click(point, pause=pause, generation=generation)
-                except StaleObservation:
+                    options = {} if pause is None else {'pause': pause, 'generation': generation}
+                    if worker_generation:
+                        options['worker_generation'] = worker_generation
+                    self.device.click(point, **options)
+                except (StaleObservation, ObservationInterrupted):
                     continue
                 except DisplayUnavailable as error:
                     # Only pre-input focus checks raise this exception. Never

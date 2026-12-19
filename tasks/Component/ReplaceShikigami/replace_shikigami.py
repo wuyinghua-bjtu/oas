@@ -159,6 +159,8 @@ class ReplaceShikigami(BaseTask, ReplaceShikigamiAssets):
                     display_id = self.device.tap_active_app_display(x, y)
                     method = f'adb display {display_id} tap'
                 except Exception as error:
+                    from module.server.worker_pause import admit_input
+                    admit_input(self.device)
                     logger.warning('ADB display confirm click unavailable: %s', error)
                     handle = self.device.control_handle_list[1]
                     pos = MAKELONG(x, y)

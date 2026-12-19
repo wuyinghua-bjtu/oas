@@ -42,6 +42,7 @@ from module.base.decorator import del_cached_property
 from module.logger import logger
 from module.exception import *
 from module.server.i18n import I18n
+from module.server.worker_pause import checkpoint
 
 
 
@@ -326,6 +327,7 @@ class Script:
         if monitor_invites:
             logger.info('Idle cooperation invitation monitoring enabled (every 5 seconds)')
         while 1:
+            checkpoint()
             if datetime.now() > future:
                 return True
             # if self.stop_event is not None:
@@ -375,6 +377,7 @@ class Script:
         :return:
         """
         while True:
+            checkpoint()
             task = self.config.get_next()
             retry_command = self.__dict__.pop('_recovered_task_retry', None)
             if retry_command:
