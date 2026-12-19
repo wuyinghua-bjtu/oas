@@ -104,6 +104,7 @@ class ScriptTask(WQExplore, SecretScriptTask, WantedQuestsAssets):
 
     def run(self):
         logger.info('WantedQuests loaded: verified-reward-overlay-v10')
+        logger.info('WantedQuests loaded: sidebar-progress-consensus-v11')
         self._secret_speed_excluded = set()
         self.want_strategy_excluding = []
         self.unwanted_boss_name_list = []
@@ -176,6 +177,7 @@ class ScriptTask(WQExplore, SecretScriptTask, WantedQuestsAssets):
         number_challenge = self.O_WQ_NUMBER.ocr(self.device.image)
         error_count = 0
         saw_progress = False
+        inconsistent_reads = 0
         while 1:
             self.screenshot()
             if not self.is_wq_remained():
@@ -202,6 +204,15 @@ class ScriptTask(WQExplore, SecretScriptTask, WantedQuestsAssets):
                 raise Exception('current count >= 20, exit')
             cu, re, total, area = self.find_wq(self.device.image, strict_progress=strict)
             logger.info(f"find_wq result: current {cu} remain {re} total {total} area {area}")
+            if re == -3:
+                inconsistent_reads += 1
+                if inconsistent_reads >= 3:
+                    logger.warning('三次识别仍有未确认的悬赏进度，保留任务等待重试')
+                    self.device.save_screenshot(genre='wanted_sidebar_inconsistent', interval=0)
+                    return False
+                sleep(.5)
+                continue
+            inconsistent_reads = 0
             if re == -2:
                 if strict and getattr(self, '_wanted_clue_skipped', False):
                     raise GameStuckError('存在跳过的线索悬赏，无法确认追踪任务全部完成')
@@ -1130,6 +1141,7 @@ class ScriptTask(WQExplore, SecretScriptTask, WantedQuestsAssets):
         reg_other = re.compile(r'[?？协边]')
         completed_only = False
         clue_pending = False
+        confirmed_clue_rows = []
         for index, res in enumerate(res_list):
             text = ''.join(res.ocr_text.split())
             # A mystery bounty appears as a separate question mark followed
@@ -1148,6 +1160,8 @@ class ScriptTask(WQExplore, SecretScriptTask, WantedQuestsAssets):
             if (match := reg_progress.match(res.ocr_text)):
                 if clue_pending:
                     logger.info('跳过线索悬赏：%s', res.ocr_text)
+                    _, y, _, h = calc_xywh(res.box)
+                    confirmed_clue_rows.append(y + h / 2)
                     clue_pending = False
                     continue
                 spliter_index = match.start(2)
@@ -1179,14 +1193,38 @@ class ScriptTask(WQExplore, SecretScriptTask, WantedQuestsAssets):
                 clue_pending = False
                 continue
 
+        observation = getattr(self, '_wanted_sidebar_observation', None)
+        if not strict_progress and observation is not None and observation[0] is img:
+            skipped = confirmed_clue_rows + getattr(self, '_wanted_skipped_rows', [])
+            if ScriptTask.sidebar_has_unmatched_progress(observation[1], self.O_WQ_WANTED.roi, skipped):
+                logger.warning('悬赏侧栏两次识别不一致，其中一次仍显示未完成进度')
+                return -3, -3, -3, [0, 0, 0, 0]
         if completed_only:
             return -2, -2, -2, [0, 0, 0, 0]
         return -1, -1, -1, [0, 0, 0, 0]
+
+    @staticmethod
+    def sidebar_has_unmatched_progress(results, roi, skipped_rows):
+        for item in results:
+            match = re.fullmatch(r'(\d+)\s*[/／]\s*(\d+)', item.ocr_text.strip())
+            if not match:
+                continue
+            current, total = map(int, match.groups())
+            if not 0 <= current < total <= 14:
+                continue
+            box = getattr(item, 'box', None)
+            if box is not None:
+                center = roi[1] + (box[0, 1] + box[2, 1]) / 2
+                if any(abs(center - row) < 18 for row in skipped_rows):
+                    continue
+            return True
+        return False
 
     def is_wq_remained(self):
         # This OCR has an empty keyword, so appear() matches unrelated sidebar
         # text too (such as yokai timers and treasure chests). Require actual
         # bounty text, and confirm its absence over multiple fresh frames.
+        self._wanted_sidebar_observation = None
         for attempt in range(3):
             if attempt:
                 sleep(0.4)
@@ -1194,6 +1232,7 @@ class ScriptTask(WQExplore, SecretScriptTask, WantedQuestsAssets):
             if self.appear(self.I_WQ_BOX) or self.appear(self.I_TREASURE_BOX_CLICK):
                 return True
             results = self.O_WQ_WANTED.detect_and_ocr(self.device.image)
+            self._wanted_sidebar_observation = (self.device.image, results)
             if any('悬赏' in ''.join(item.ocr_text.split()) or
                    '封印' in ''.join(item.ocr_text.split()) for item in results):
                 return True
@@ -1207,6 +1246,7 @@ class ScriptTask(WQExplore, SecretScriptTask, WantedQuestsAssets):
             return False
         self.screenshot()
         results = self.O_WQ_WANTED.detect_and_ocr(self.device.image)
+        self._wanted_sidebar_observation = (self.device.image, results)
         if any('悬赏' in ''.join(item.ocr_text.split()) or
                '封印' in ''.join(item.ocr_text.split()) for item in results):
             return True
