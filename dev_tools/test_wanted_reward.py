@@ -62,6 +62,17 @@ class WantedRewardTests(unittest.TestCase):
                 else:
                     task.device.click.assert_not_called()
 
+    def test_current_board_banner_requires_dimmed_board_on_each_frame(self):
+        for headers, expected in ((['dim', 'dim'], True), (['dim', 'board'], False), ([None], False)):
+            with self.subTest(headers=headers):
+                task = Mock()
+                with patch('tasks.WantedQuests.script_task.BaseTask.ui_reward_appear_click', return_value=False), \
+                        patch('tasks.WantedQuests.script_task.board_guard.board_header', side_effect=headers), \
+                        patch.object(board_state, 'current_reward_banner_visible', return_value=True), \
+                        patch.object(board_state, 'wanted_reward_visible', return_value=False):
+                    self.assertEqual(ScriptTask.ui_reward_appear_click(task), expected)
+                self.assertEqual(task.device.click.call_count, int(expected))
+
 
 if __name__ == '__main__':
     unittest.main()

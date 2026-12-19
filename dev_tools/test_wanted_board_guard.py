@@ -108,14 +108,18 @@ class BoardGuardTests(unittest.TestCase):
                 ScriptTask.pre_work(task)
         task.device.click.assert_called_once_with(778, 417, control_name='wanted_completed_reward')
 
-    def run_sidebar(self, titles, quantities, on_map=True):
+    def run_sidebar(self, titles, quantities, on_map=True, *, banners=(), already_open=False):
         task = self.task
         task.appear.side_effect = lambda asset: asset is task.I_CHECK_EXPLORATION and on_map
         task.appear_then_click.return_value = True
         with patch.object(guard, 'RuleOcr') as reader, patch.object(
+                board_state, 'current_reward_banner_visible', side_effect=banners or None,
+                return_value=False), patch.object(
                 board_state, 'reward_quantity_visible', side_effect=quantities):
             reader.return_value.detect_and_ocr.side_effect = [
                 [Mock(ocr_text='获得奖励')] if value else [] for value in titles]
+            if already_open:
+                return guard.finish_sidebar_reward(task, already_open=True)
             return guard.sidebar_reward(task)
 
     def test_brief_map_reward_disappears_without_another_click(self):
@@ -127,6 +131,36 @@ class BoardGuardTests(unittest.TestCase):
         self.assertTrue(self.run_sidebar([True] * 5 + [False, False], [True, False, True, True]))
         self.task.appear_then_click.assert_called_once()
         self.task.device.click.assert_called_once_with(950, 350, control_name='wanted_map_reward_close')
+
+    def test_current_map_reward_needs_no_quantity_and_closes_once(self):
+        self.assertTrue(self.run_sidebar([False, False], [], banners=[True, True, True, False, False]))
+        self.task.appear_then_click.assert_called_once_with(self.task.I_WQ_BOX)
+        self.task.device.click.assert_called_once_with(950, 350, control_name='wanted_map_reward_close')
+
+    def test_already_open_map_reward_does_not_submit_again(self):
+        self.assertTrue(self.run_sidebar([False, False], [], banners=[True, True, False, False], already_open=True))
+        self.task.appear_then_click.assert_not_called()
+        self.task.device.click.assert_called_once_with(950, 350, control_name='wanted_map_reward_close')
+
+    def test_confirmed_overlay_without_map_is_never_clicked(self):
+        with patch.object(guard, 'monotonic', side_effect=[0, 1, 2, 20]):
+            self.assertFalse(self.run_sidebar([], [], on_map=False, banners=[True, True], already_open=True))
+        self.task.device.click.assert_not_called()
+
+    def test_does_not_confirm_return_while_banner_remains(self):
+        with patch.object(guard, 'monotonic', side_effect=[0, 1, 2, 3, 20]):
+            self.assertFalse(self.run_sidebar([], [], banners=[True, True, True]))
+        self.task.appear_then_click.assert_called_once()
+        self.task.device.click.assert_called_once()
+
+    def test_current_banner_match_is_localized(self):
+        template = board_state._template('wq_reward_banner_current.png')[:, :, ::-1]
+        h, w = template.shape[:2]
+        image = frame()
+        image[218:218+h, 523:523+w] = template
+        self.assertTrue(board_state.current_reward_banner_visible(image))
+        self.assertFalse(board_state.current_reward_banner_visible(frame()))
+        self.assertFalse(board_state.current_reward_banner_visible(image[:, ::-1].copy()[:400]))
 
     def test_sidebar_requires_map_and_does_not_replay_unknown_click(self):
         self.assertFalse(self.run_sidebar([], [], on_map=False))

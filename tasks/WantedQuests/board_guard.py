@@ -47,23 +47,35 @@ def sidebar_reward(task):
     task.screenshot()
     if not task.appear(task.I_CHECK_EXPLORATION) or not task.appear_then_click(task.I_WQ_BOX):
         return False
+    return finish_sidebar_reward(task)
+
+
+def current_map_reward_visible(task):
+    return (task.appear(task.I_CHECK_EXPLORATION)
+            and board_state.current_reward_banner_visible(task.device.image))
+
+
+def finish_sidebar_reward(task, *, already_open=False):
+    """Dismiss a verified reward overlay and require two clear map frames."""
     box = (450, 175, 380, 130)
     title = RuleOcr(roi=box, area=box, mode='Full', method='Default',
                     keyword='', name='wanted_map_reward')
     clear = confirmed = 0
-    dismissed = seen = False
+    dismissed = False
+    seen = already_open
     deadline = monotonic() + 16
     while monotonic() < deadline:
         sleep(.35)
         task.screenshot()
         image = task.device.image
         on_map = task.appear(task.I_CHECK_EXPLORATION)
-        visible = any(''.join(row.ocr_text.split()) == '获得奖励'
-                      for row in title.detect_and_ocr(image))
+        current_banner = board_state.current_reward_banner_visible(image)
+        visible = current_banner or any(''.join(row.ocr_text.split()) == '获得奖励'
+                                         for row in title.detect_and_ocr(image))
         if visible:
             seen = True
             clear = 0
-            if not dismissed and on_map and board_state.reward_quantity_visible(image):
+            if not dismissed and on_map and (current_banner or board_state.reward_quantity_visible(image)):
                 confirmed += 1
                 if confirmed >= 2:
                     task.device.click(950, 350, control_name='wanted_map_reward_close')

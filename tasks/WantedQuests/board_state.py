@@ -44,6 +44,14 @@ def completed_reward_button(rgb_image):
             350 + point[1] + template.shape[0] // 2)
 
 
+def current_reward_banner_visible(rgb_image):
+    """Match the current gold reward banner without relying on tiny item counts."""
+    if not isinstance(rgb_image, np.ndarray) or rgb_image.shape != (720, 1280, 3):
+        return False
+    image = cv2.cvtColor(rgb_image, cv2.COLOR_RGB2BGR)
+    return _score(image, (465, 180, 350, 125), 'wq_reward_banner_current.png') >= .93
+
+
 def wanted_reward_visible(rgb_image):
     if not isinstance(rgb_image, np.ndarray) or rgb_image.shape[:2] != (720, 1280):
         return False

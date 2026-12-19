@@ -84,10 +84,16 @@ class ScriptTask(WQExplore, SecretScriptTask, WantedQuestsAssets):
     def ui_reward_appear_click(self, screenshot=False):
         if BaseTask.ui_reward_appear_click(self, screenshot=screenshot):
             return True
-        if not board_state.wanted_reward_visible(self.device.image):
+        def verified_board_reward():
+            image = self.device.image
+            return ((board_guard.board_header(image) == 'dim'
+                     and board_state.current_reward_banner_visible(image))
+                    or board_state.wanted_reward_visible(image))
+
+        if not verified_board_reward():
             return False
         self.screenshot()
-        if not board_state.wanted_reward_visible(self.device.image):
+        if not verified_board_reward():
             return False
         self.device.click(950, 350, control_name='wanted_verified_reward_close')
         logger.info('双帧确认悬赏获得奖励弹窗，关闭后复核悬赏板')
@@ -97,7 +103,7 @@ class ScriptTask(WQExplore, SecretScriptTask, WantedQuestsAssets):
     unwanted_boss_name_list: list = []
 
     def run(self):
-        logger.info('WantedQuests loaded: board-entry-guard-v9')
+        logger.info('WantedQuests loaded: verified-reward-overlay-v10')
         self._secret_speed_excluded = set()
         self.want_strategy_excluding = []
         self.unwanted_boss_name_list = []
@@ -110,6 +116,11 @@ class ScriptTask(WQExplore, SecretScriptTask, WantedQuestsAssets):
         preSuc = False
         for attempt in range(3):
             try:
+                self.screenshot()
+                if board_guard.current_map_reward_visible(self):
+                    logger.info('恢复上轮已打开的悬赏奖励弹窗，不再点击宝箱')
+                    if not board_guard.finish_sidebar_reward(self, already_open=True):
+                        raise RewardUnconfirmed('已打开的悬赏奖励弹窗未能安全退出')
                 if con.switch_soul_config.enable:
                     self.ui_get_current_page()
                     if not self.ui_goto(page_shikigami_records):
