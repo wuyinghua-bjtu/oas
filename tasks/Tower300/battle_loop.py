@@ -6,6 +6,7 @@ class BattleLoop:
         self.completed = 0
         self.started = False
         self.settling = False
+        self.resume_needs_settlement = False
         self.last_action = float('-inf')
         self.reset_observation()
 
@@ -13,6 +14,16 @@ class BattleLoop:
         """Discard stale UI evidence without losing an in-flight challenge."""
         self.previous = None
         self.stable = 0
+
+    def after_pause(self):
+        self.reset_observation()
+        # If the player dismissed an unseen result manually, the ready screen
+        # cannot prove whether the previously issued challenge settled.
+        self.resume_needs_settlement |= self.started
+
+    @property
+    def settlement_missing(self):
+        return self.resume_needs_settlement and self.previous == 'challenge' and self.stable >= 2
 
     def step(self, challenge, ended, now):
         observed = ('challenge' if challenge is not None else
@@ -26,11 +37,14 @@ class BattleLoop:
                 if self.started:
                     self.completed += 1
                 self.started = False
+                self.resume_needs_settlement = False
                 self.settling = True
             if now - self.last_action >= 1.5:
                 if isinstance(ended, tuple):
                     return 'close_summary', ended
                 return 'continue', (640, 680)
+        elif self.resume_needs_settlement:
+            return None
         elif self.rounds and self.completed >= self.rounds:
             return 'stop', None
         elif now - self.last_action >= 4:

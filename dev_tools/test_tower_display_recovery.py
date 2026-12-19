@@ -54,9 +54,11 @@ class TowerDisplayTests(unittest.TestCase):
             return ((100, 200), False) if frame == 'ready' else (None, True)
         with patch('tasks.Tower300.script_task.TowerDevice', return_value=device), \
                 patch('tasks.Tower300.script_task.Recognition') as vision, \
+                patch('tasks.Tower300.script_task.TowerInvitations') as invitations, \
                 patch('tasks.Tower300.script_task.time.sleep'), \
                 patch('pathlib.Path.read_text', return_value='{"tower_300":{"scheduler":{"enable":true}}}'):
             vision.return_value.observe.side_effect = observe
+            invitations.return_value.step.return_value = None
             with self.assertRaises(error):
                 task._run()
         return task, device

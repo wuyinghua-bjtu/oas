@@ -95,12 +95,28 @@ class TowerDevice:
         self.display = display
         return cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
 
-    def click(self, point):
+    def click(self, point, *, pause=None, generation=None):
         self.verify_device()
         self.require_exclusive()
         if self.active_display() != self.display:
             raise RuntimeError('游戏显示器发生变化，取消本次点击')
-        self.run('shell', 'input', '-d', str(self.display), 'tap', str(point[0]), str(point[1]))
+        arguments = ('shell', 'input', '-d', str(self.display), 'tap', str(point[0]), str(point[1]))
+        if pause is None:
+            self.run(*arguments)
+            return
+        command = [str(self.adb), '-s', self.serial, *arguments]
+        with pause.action(generation):
+            child = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                     creationflags=subprocess.CREATE_NO_WINDOW)
+        with child:
+            try:
+                out, err = child.communicate(timeout=15)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.communicate()
+                raise
+            if child.returncode:
+                raise subprocess.CalledProcessError(child.returncode, command, out, err)
 
     def require_exclusive(self):
         for process in psutil.process_iter(['pid', 'name', 'cmdline']):

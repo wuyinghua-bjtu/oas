@@ -1,4 +1,5 @@
 import json
+from contextlib import nullcontext
 from pathlib import Path
 import time
 from filelock import FileLock
@@ -9,6 +10,7 @@ from tasks.Tower300.battle_loop import BattleLoop
 from tasks.Tower300.device import DisplayUnavailable, TowerDevice
 from tasks.Tower300.handoff import consume_handoff
 from tasks.Tower300.invitations import TowerInvitations
+from tasks.Tower300.pause_control import PauseControl, StaleObservation
 from tasks.Tower300.vision import Recognition
 
 
@@ -21,9 +23,11 @@ class ScriptTask:
 
     def run(self):
         with FileLock('log/tower300-' + self.config.config_name + '.lock', timeout=0):
-            self._run()
+            with PauseControl(self.config.config_name).run() as pause:
+                logger.info('爬塔300即时暂停已加载 tower-pause-v1')
+                self._run(pause)
 
-    def _run(self):
+    def _run(self, pause=None):
         rounds = self.config.tower_300.tower_300_settings.rounds
         loop = BattleLoop(rounds)
         invitations = TowerInvitations()
@@ -36,12 +40,25 @@ class ScriptTask:
             logger.info('爬塔300接续已结算进度 %s/%s，等待重新确认页面', loop.completed, rounds or '无限')
         lost_frames = 0
         cancelled_clicks = 0
+        last_generation = 0
+        blocked = False
         logger.info(f'爬塔300启动，目标局数：{rounds or "无限"}，协作处理 tower-invite-v1')
         while True:
             raw = json.loads((Path('config') / (self.config.config_name + '.json')).read_text(encoding='utf-8'))
             if not raw.get('tower_300', {}).get('scheduler', {}).get('enable', False):
                 logger.info('爬塔300开关关闭，停止；游戏和模拟器保持不变')
                 raise TaskEnd
+            state = pause.state() if pause is not None else {'generation': 0, 'paused': False}
+            generation = state['generation']
+            if generation != last_generation:
+                loop.after_pause()
+                invitations.reset_observation()
+                lost_frames = cancelled_clicks = 0
+                logger.info('爬塔300暂停状态变化，丢弃旧画面，保留已结算和未确认局数')
+                last_generation = generation
+            if state['paused']:
+                time.sleep(.15)
+                continue
             try:
                 image = self.device.screenshot()
             except DisplayUnavailable as error:
@@ -58,26 +75,46 @@ class ScriptTask:
                 lost_frames = 0
             policy = raw.get('global_game', {}).get('emergency', {}).get(
                 'friend_invitation', self.config.global_game.emergency.friend_invitation)
+            if pause is not None and pause.state()['generation'] != generation:
+                continue
             invitation = invitations.step(image, policy)
             if invitation is not None:
                 loop.reset_observation()
                 decision = None if invitation == invitations.WAIT else invitation
             else:
                 challenge, ended = vision.observe(image)
-                decision = loop.step(challenge, ended, time.monotonic())
+                try:
+                    with pause.action(generation) if pause is not None else nullcontext():
+                        decision = loop.step(challenge, ended, time.monotonic())
+                except StaleObservation:
+                    continue
+                if pause is not None and blocked != loop.settlement_missing:
+                    try:
+                        pause.set_blocked(generation, loop.settlement_missing)
+                    except StaleObservation:
+                        continue
+                    blocked = loop.settlement_missing
+                    if blocked:
+                        logger.warning('继续后未看到上局结算，保留局数，不自动再点挑战')
             if loop.completed != self.current_count:
                 self.current_count = loop.completed
                 logger.info(f'爬塔300已结算 {self.current_count}/{rounds or "无限"}')
             if decision is not None:
                 action, point = decision
                 self.stage = 'Tower300/' + action
-                if action == 'stop':
-                    self.config.tower_300.scheduler.enable = False
-                    self.config.save()
-                    logger.info(f'爬塔300完成 {self.current_count} 局，回到准备界面停止')
-                    raise TaskEnd
                 try:
-                    self.device.click(point)
+                    if action == 'stop':
+                        with pause.action(generation) if pause is not None else nullcontext():
+                            self.config.tower_300.scheduler.enable = False
+                            self.config.save()
+                        logger.info(f'爬塔300完成 {self.current_count} 局，回到准备界面停止')
+                        raise TaskEnd
+                    if pause is None:
+                        self.device.click(point)
+                    else:
+                        self.device.click(point, pause=pause, generation=generation)
+                except StaleObservation:
+                    continue
                 except DisplayUnavailable as error:
                     # Only pre-input focus checks raise this exception. Never
                     # repeat an input command whose outcome is uncertain.
