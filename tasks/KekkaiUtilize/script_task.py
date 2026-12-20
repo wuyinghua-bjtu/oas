@@ -48,7 +48,7 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
         name='kekkai_main_guild_label')
 
     def run(self):
-        logger.info('KekkaiUtilize loaded: verified-foster-entry-v15')
+        logger.info('KekkaiUtilize loaded: verified-foster-entry-v15; verified-filter-refresh-v16')
         con = self.config.kekkai_utilize.utilize_config
         self.ui_get_current_page()
         self._goto_guild_or_retry()
@@ -716,8 +716,13 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
             return [str(row.ocr_text).strip() for row in rows_reader.detect_and_ocr(self.device.image)
                     if str(row.ocr_text).strip()]
 
-        baseline_count = None
+        # The game can keep the exact recent friend pinned after filtering.
+        # The filtered list may then add only other names sharing the query.
+        # Use those names as search feedback only, never as placement targets.
+        family = re.compile(re.escape(name) + r'[A-Za-z0-9_]+')
+        baseline_rows = None
         previous_count = None
+        previous_variants = frozenset()
         for _ in range(2):
             self.screenshot()
             if self._friend_search_text(input_roi) != name:
@@ -733,8 +738,10 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
             if not (button_roi[0] <= point[0] < button_roi[0] + button_roi[2]
                     and button_roi[1] <= point[1] < button_roi[1] + button_roi[3]):
                 return False
-            if baseline_count is None:
-                baseline_count = read_rows().count(name)
+            if baseline_rows is None:
+                baseline_rows = read_rows()
+            baseline_count = baseline_rows.count(name)
+            before_variants = {text for text in baseline_rows if family.fullmatch(text)}
             self.device.tap_active_app_display(*point)
             logger.info('Tapped OCR-confirmed friend search button at %s; checking result', point)
             for _ in range(3):
@@ -751,16 +758,19 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
                     logger.info('Friend search returned exact rows for %s: %d -> %d',
                                 name, baseline_count, count)
                     return True
-                previous_count = count
-        logger.warning('No new exact row after verified search tap for %s', name)
+                new_variants = frozenset(text for text in rows
+                                         if family.fullmatch(text) and text not in before_variants)
+                # Require two new distinct matching names in two consecutive
+                # samples, with the configured exact name present in both.
+                # An unfiltered recent list or a single fuzzy hit cannot pass.
+                if count and count == previous_count and len(new_variants & previous_variants) >= 2:
+                    logger.info('Friend search refreshed with pinned exact row for %s; '
+                                'verified-filter-refresh-v16', name)
+                    return True
+                previous_count, previous_variants = count, new_variants if count else frozenset()
+        logger.warning('No verified filtered result for %s after search taps', name)
         self.device.save_screenshot(genre='kekkai_named_search_no_result', interval=0)
         return None
-
-    def _friend_search_text(self, roi):
-        reader = RuleOcr(roi=roi, area=roi, mode='Full', method='Default',
-                         keyword='', name='utilize_named_search')
-        return ''.join(str(box.ocr_text).strip()
-                       for box in reader.detect_and_ocr(self.device.image))
 
     def _select_search_result_card(self, name, best_type=None, best_value=0):
         roi = (310, 220, 285, 345)

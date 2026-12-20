@@ -71,3 +71,23 @@ class FosterEntryTests(unittest.TestCase):
         recent = ('最近寄养', 'target')
         extra = ('最近寄养', 'target', 'target')
         self.assertIsNone(self.submit_search([recent, extra, recent, extra, recent, extra, recent]))
+
+    def test_search_can_keep_single_pinned_exact_row(self):
+        recent = ('最近奇养', 'target', '极乐砂城', '立剑', '狐之宴')
+        filtered = ('最近奇乔', 'target', '极乐砂城', '9999', 'target002', 'target19')
+        self.assertTrue(self.submit_search([recent] * 4 + [filtered] * 2))
+        self.assertEqual(self.task.device.tap_active_app_display.call_count, 2)
+
+    def test_search_without_exact_row_rejects_even_stable_variants(self):
+        recent = ('最近寄养', 'target', '立剑')
+        filtered = ('target002', 'target19')
+        self.assertIsNone(self.submit_search([recent] + [filtered] * 6))
+
+    def test_preexisting_variants_do_not_verify_a_search(self):
+        frame = ('最近寄养', 'target', 'target002', 'target19')
+        self.assertIsNone(self.submit_search([frame] * 7))
+
+    def test_one_unstable_variant_frame_does_not_verify_search(self):
+        recent = ('最近寄养', 'target', '立剑')
+        filtered = ('target', 'target002', 'target19')
+        self.assertIsNone(self.submit_search([recent, filtered, recent, filtered, recent, filtered, recent]))
