@@ -1,5 +1,6 @@
 import unittest
 import json
+import multiprocessing
 from datetime import datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -8,6 +9,7 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 from module.exception import GameStuckError, ScriptEnd, TaskEnd
+from module.server import worker_pause
 from tasks.EyeAwakening.progress import ProgressUncertain
 from tasks.EyeExploration.script_task import ScriptTask, save_progress
 from tasks.Exploration.base import Scene
@@ -184,6 +186,34 @@ class EyeExplorationTest(unittest.TestCase):
     def test_failure_never_claims_success(self):
         with self.assertRaises(GameStuckError):
             self.task.finish_battle_settlement(False)
+
+    def test_resume_requires_two_new_reward_reads_before_click(self):
+        gate = worker_pause.WorkerPause(multiprocessing.get_context('spawn'))
+        reward = Mock(return_value=(50, 50))
+        self.task.appear = Mock(return_value=False)
+        self.task.save_state = Mock()
+        self.task.click = Mock(side_effect=lambda *args, **kwargs:
+                               self.assertEqual(reward.call_count, 3))
+        self.task.get_current_scene = lambda: Scene.MAIN if self.task.click.called else Scene.UNKNOWN
+
+        def wait(_):
+            if reward.call_count == 1:
+                gate.set_paused(True)
+                gate.set_paused(False)
+
+        def read(image):
+            if self.task.click.called:
+                raise ProgressUncertain()
+            return reward(image)
+
+        module = 'tasks.EyeExploration.script_task'
+        with patch.object(worker_pause, '_gate', gate), \
+                patch(module + '.read_drop_popup_quota', side_effect=read), \
+                patch(module + '.time.sleep', side_effect=wait):
+            self.assertTrue(self.task.finish_battle_settlement(True))
+        self.task.click.assert_called_once()
+        self.task.save_state.assert_called_once()
+        self.assertEqual(self.task.progress_current, 50)
 
     def test_pending_battle_reconciles_without_claiming_a_win(self):
         with TemporaryDirectory() as directory:

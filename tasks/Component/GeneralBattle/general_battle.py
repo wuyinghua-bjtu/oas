@@ -8,6 +8,8 @@ from time import sleep
 import cv2
 from module.base.timer import Timer
 from module.exception import GameStuckError
+from module.server.worker_pause import (ObservationInterrupted, active_time, checkpoint,
+                                        observation_input, require_generation)
 
 from module.base.utils import get_color, color_similar
 from tasks.base_task import BaseTask
@@ -77,13 +79,26 @@ class GeneralBattle(GeneralBuff, GeneralBattleAssets):
         authorize clicking or prove completion; a timeout goes through the
         existing GameStuckError screenshot/restart recovery.
         """
-        deadline = Timer(timeout).start()
+        deadline = active_time() + timeout
         return_frames = 0
         click_count = 0
         last_state = 'unknown'
+        previous_generation = None
         while True:
-            self.screenshot()
-            if deadline.reached():
+            generation = checkpoint()
+            if previous_generation is not None and generation != previous_generation:
+                return_frames = 0
+                last_state = 'unknown'
+                logger.info('Battle settlement resumed with a fresh observation (pause clock v1)')
+            previous_generation = generation
+            try:
+                with observation_input(generation):
+                    self.screenshot()
+                expired = active_time() >= deadline
+                require_generation(generation)
+            except ObservationInterrupted:
+                continue
+            if expired:
                 self.device.save_screenshot(genre='battle_settlement', interval=0)
                 raise GameStuckError(
                     f'Battle settlement not confirmed within {timeout}s '
@@ -107,12 +122,20 @@ class GeneralBattle(GeneralBuff, GeneralBattleAssets):
                 return_frames = 0
                 # Bound ineffective clicks as well as elapsed time, without
                 # clearing the global click watchdog to conceal a stuck page.
-                if click_count < 8 and self.click(action, interval=1.5):
-                    click_count += 1
+                try:
+                    with observation_input(generation):
+                        if click_count < 8 and self.click(action, interval=1.5):
+                            click_count += 1
+                except ObservationInterrupted:
+                    continue
             elif self.battle_settlement_return_visible():
                 last_state = 'return_page'
                 return_frames += 1
                 if return_frames >= 2:
+                    try:
+                        require_generation(generation)
+                    except ObservationInterrupted:
+                        continue
                     logger.info('Battle settlement confirmed on return page (%s)',
                                 'win' if win else 'loss')
                     return win

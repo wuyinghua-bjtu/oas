@@ -7,6 +7,8 @@ from uuid import uuid4
 
 from module.exception import GameStuckError, ScriptEnd, TaskEnd
 from module.logger import logger
+from module.server.worker_pause import (ObservationInterrupted, active_time, checkpoint,
+                                        observation_input, require_generation)
 from tasks.EyeAwakening.progress import MAP_EYE, ProgressUncertain
 from tasks.EyeAwakening.script_task import NICK, ScriptTask as EyeAwakeningTask
 from tasks.EyeExploration.progress import read_reward_quota, read_drop_popup_quota
@@ -98,37 +100,54 @@ class ScriptTask(ExplorationTask):
     def finish_battle_settlement(self, win, timeout=60):
         if not win:
             raise GameStuckError('探索战斗失败，保留结算现场')
-        deadline = time.monotonic() + timeout
+        deadline = active_time() + timeout
         previous = None
         verified = None
-        while time.monotonic() < deadline:
-            self.screenshot()
+        previous_generation = None
+        while True:
+            generation = checkpoint()
+            if generation != previous_generation:
+                previous = None
+                previous_generation = generation
+            try:
+                with observation_input(generation):
+                    self.screenshot()
+                expired = active_time() >= deadline
+                require_generation(generation)
+            except ObservationInterrupted:
+                continue
+            if expired:
+                break
             try:
                 current = read_drop_popup_quota(self.device.image)
-                popup = True
             except ProgressUncertain:
-                current, popup = None, False
+                current = None
             if current is None and (self.appear(self.I_REWARD) or self.appear(self.I_REWARD_GOLD)):
                 try:
                     current = read_reward_quota(self.device.image)
                 except ProgressUncertain:
                     current = None
-            if current is not None:
-                if previous == current:
-                    if self.progress_current is not None and current[0] < self.progress_current:
-                        raise GameStuckError('裂变之眼结算进度倒退')
-                    verified = current[0]
-                    self.progress_current = verified
-                    self.entry['observed_reward_progress'] = verified
-                    self.save_state()
-                    self.click(REWARD_CONTINUE, interval=1.5)
+            try:
+                with observation_input(generation):
+                    if current is not None and previous == current:
+                        if self.progress_current is not None and current[0] < self.progress_current:
+                            raise GameStuckError('裂变之眼结算进度倒退')
+                        verified = current[0]
+                        self.progress_current = verified
+                        self.entry['observed_reward_progress'] = verified
+                        self.save_state()
+                        self.click(REWARD_CONTINUE, interval=1.5)
+                    elif current is None:
+                        if self.appear(self.I_WIN) or self.appear(self.I_DE_WIN):
+                            self.click(self.C_WIN_1, interval=1)
+                        elif self.get_current_scene() == Scene.MAIN:
+                            require_generation(generation)
+                            if verified is None:
+                                raise GameStuckError('战斗已返回探索，但未确认结算掉落进度')
+                            return True
                 previous = current
-            elif self.appear(self.I_WIN) or self.appear(self.I_DE_WIN):
-                self.click(self.C_WIN_1, interval=1)
-            elif self.get_current_scene() == Scene.MAIN:
-                if verified is None:
-                    raise GameStuckError('战斗已返回探索，但未确认结算掉落进度')
-                return True
+            except ObservationInterrupted:
+                continue
             time.sleep(.3)
         raise GameStuckError('探索结算未能确认掉落进度和返回章节')
 

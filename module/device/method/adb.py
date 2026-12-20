@@ -14,6 +14,7 @@ from module.device.method.utils import (RETRY_TRIES, retry_sleep, remove_prefix,
                                         ImageTruncated, PackageNotInstalled)
 from module.exception import RequestHumanTakeover, ScriptError, EmulatorNotRunningError
 from module.logger import logger
+from module.server.worker_pause import ObservationInterrupted
 
 
 def retry(func):
@@ -30,6 +31,8 @@ def retry(func):
                     retry_sleep(_)
                     init()
                 return func(self, *args, **kwargs)
+            except ObservationInterrupted:
+                raise
             # Can't handle
             except RequestHumanTakeover:
                 break

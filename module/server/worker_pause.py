@@ -1,4 +1,5 @@
 """Cooperative, process-local pause checkpoints for one OAS worker."""
+from contextlib import contextmanager
 from functools import wraps
 import logging
 import threading
@@ -19,6 +20,10 @@ class WorkerPause:
         # do not leave an IPC lock held if the worker is terminated.
         self.control = context.RawValue('I', 0)
         self.waiting_for_frame = context.RawValue('I', 0)
+        # Publish the alternate clock slot with the same generation as the pause
+        # flag. Readers never wait on a lock owned by another process. A running
+        # slot stores the cumulative pause offset; a paused slot freezes time.
+        self.clock = context.RawArray('q', 2)
 
     def snapshot(self):
         value = self.control.value
@@ -27,7 +32,23 @@ class WorkerPause:
     def set_paused(self, paused):
         current = self.control.value
         if bool(current & 1) != paused:
-            self.control.value = ((current >> 1) + 1) * 2 + int(paused)
+            generation = current >> 1
+            clock = time.monotonic_ns() - self.clock[generation & 1]
+            self.clock[(generation + 1) & 1] = clock
+            self.control.value = (generation + 1) * 2 + int(paused)
+
+    def active_time(self):
+        # An already-running backend may spawn a new worker with a gate
+        # serialized by the old code. It cannot provide pause durations.
+        slots = getattr(self, 'clock', None)
+        if slots is None:
+            return time.monotonic()
+        while True:
+            control = self.control.value
+            clock = slots[(control >> 1) & 1]
+            now = time.monotonic_ns()
+            if control == self.control.value:
+                return (clock if control & 1 else now - clock) / 1_000_000_000
 
     def wait(self):
         while True:
@@ -46,6 +67,11 @@ def current_generation():
     return _gate.snapshot()[0] if _gate is not None else 0
 
 
+def active_time():
+    """Monotonic worker time with every requested pause removed."""
+    return _gate.active_time() if _gate is not None else time.monotonic()
+
+
 class ObservationInterrupted(Exception):
     """A pause invalidated an input that has not yet been sent."""
 
@@ -53,6 +79,18 @@ class ObservationInterrupted(Exception):
 def require_generation(generation):
     if _gate is not None and _gate.snapshot() != (generation, False):
         raise ObservationInterrupted()
+
+
+@contextmanager
+def observation_input(generation):
+    """Let a loop that can re-recognize the screen discard stale inputs."""
+    previous = getattr(_local, 'input_generation', None)
+    require_generation(generation)
+    _local.input_generation = generation
+    try:
+        yield
+    finally:
+        _local.input_generation = previous
 
 
 def capture_frame(device, getter, *args, _method='screenshot', **kwargs):
@@ -93,6 +131,10 @@ def capture(method):
 def admit_input(device=None, *, revalidate=True):
     """An input admitted here is in flight. A later pause blocks the next input."""
     if _gate is None:
+        return
+    generation = getattr(_local, 'input_generation', None)
+    if generation is not None and revalidate:
+        require_generation(generation)
         return
     frames = _local.__dict__.setdefault('frames', WeakKeyDictionary())
     absent = (0, None, None)
@@ -163,6 +205,8 @@ def install(gate):
     from module.device.device import Device
 
     _gate = gate
+    if not hasattr(gate, 'clock'):
+        _log.warning('Backend pause clock unavailable for this worker; settlement uses elapsed time')
     for name in ('screenshot', 'screenshot_window_background', 'screenshot_nemu_ipc',
                  'screenshot_adb', 'screenshot_adb_nc', 'screenshot_uiautomator2',
                  'screenshot_droidcast', 'screenshot_droidcast_raw', 'screenshot_scrcpy'):

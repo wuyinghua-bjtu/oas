@@ -1,6 +1,7 @@
 """Offline coverage for the September 6 guild-raid reward-page stall."""
 
 import json
+import multiprocessing
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -10,6 +11,7 @@ from PIL import Image
 
 from module.atom.image import RuleImage
 from module.exception import GameStuckError
+from module.server import worker_pause
 from tasks.Component.GeneralBattle.general_battle import GeneralBattle
 from tasks.RyouToppa.script_task import ScriptTask
 
@@ -52,10 +54,60 @@ class BattleSettlementTests(unittest.TestCase):
         return battle
 
     def finish(self, battle, win=True, expiry=None):
-        with patch(MODULE + '.Timer') as timer, patch(MODULE + '.sleep'):
-            deadline = timer.return_value.start.return_value
-            deadline.reached = Mock(return_value=False, side_effect=expiry)
+        times = [0] + [30 if expired else 0 for expired in expiry] if expiry else None
+        with patch(MODULE + '.active_time', return_value=0, side_effect=times), patch(MODULE + '.sleep'):
             return battle.finish_battle_settlement(win)
+
+    def test_long_pause_keeps_budget_and_clears_consecutive_return_frames(self):
+        battle = self.battle(['board', 'board', 'board'])
+        gate = worker_pause.WorkerPause(multiprocessing.get_context('spawn'))
+        second = 1_000_000_000
+        with patch.object(worker_pause, '_gate', gate), \
+                patch.object(worker_pause.time, 'monotonic_ns', return_value=0) as clock:
+            def pause_once():
+                clock.return_value += second
+                gate.set_paused(True)
+                clock.return_value += 3600 * second
+                gate.set_paused(False)
+            steps = iter((pause_once, lambda: None))
+            with patch(MODULE + '.sleep', side_effect=lambda _: next(steps)()):
+                self.assertTrue(battle.finish_battle_settlement(True, timeout=2))
+        self.assertEqual(battle.screenshot.call_count, 3)
+        battle.click.assert_not_called()
+
+    def test_pause_after_recognition_prevents_click_on_changed_page(self):
+        battle = self.battle(['reward', 'board', 'board'])
+        gate = worker_pause.WorkerPause(multiprocessing.get_context('spawn'))
+        attempted = Mock()
+        send = worker_pause.input_method(attempted)
+
+        def click(action, interval):
+            gate.set_paused(True)
+            gate.set_paused(False)
+            send(battle.device, action)
+
+        battle.click.side_effect = click
+        with patch.object(worker_pause, '_gate', gate), patch(MODULE + '.sleep'):
+            self.assertTrue(battle.finish_battle_settlement(True))
+        battle.click.assert_called_once_with(battle.C_REWARD_1, interval=1.5)
+        attempted.assert_not_called()
+
+    def test_pausing_does_not_reset_time_already_used(self):
+        battle = self.battle(['unknown', 'unknown', 'unknown'])
+        gate = worker_pause.WorkerPause(multiprocessing.get_context('spawn'))
+        second = 1_000_000_000
+        with patch.object(worker_pause, '_gate', gate), \
+                patch.object(worker_pause.time, 'monotonic_ns', return_value=0) as clock:
+            def wait(_):
+                clock.return_value += second
+                gate.set_paused(True)
+                clock.return_value += 600 * second
+                gate.set_paused(False)
+            with patch(MODULE + '.sleep', side_effect=wait):
+                with self.assertRaisesRegex(GameStuckError, 'within 2s'):
+                    battle.finish_battle_settlement(True, timeout=2)
+        self.assertEqual(battle.screenshot.call_count, 3)
+        battle.click.assert_not_called()
 
     def test_real_reward_frame_reproduces_old_crop_and_matches_fixed_roi(self):
         frame = self.frame('battle_reward_shifted_091003.png')

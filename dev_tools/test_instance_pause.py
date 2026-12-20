@@ -13,6 +13,7 @@ import uvicorn
 import websockets
 
 from module.server import worker_pause as pause
+from module.device.method.adb import retry as adb_retry
 from module.server.main_manager import MainManager
 from module.server.script_process import ScriptProcess, ScriptState
 from module.server.script_router import websocket_endpoint
@@ -120,6 +121,49 @@ class WorkerCheckpoints(unittest.TestCase):
         with self.assertRaises(pause.ObservationInterrupted):
             pause.require_generation(older)
         pause.require_generation(pause.current_generation())
+
+    def test_active_clock_freezes_during_pause_and_keeps_completed_pause_history(self):
+        ns = 1_000_000_000
+        with patch.object(pause.time, 'monotonic_ns') as clock:
+            clock.return_value = 10 * ns
+            self.assertEqual(pause.active_time(), 10)
+            clock.return_value = 12 * ns
+            self.gate.set_paused(True)
+            clock.return_value = 4012 * ns
+            self.gate.set_paused(True)  # Repeated pause requests do not move the clock.
+            self.assertEqual(pause.active_time(), 12)
+            self.gate.set_paused(False)
+            clock.return_value = 4014 * ns
+            self.gate.set_paused(True)
+            clock.return_value = 7014 * ns
+            self.gate.set_paused(False)
+            self.gate.set_paused(False)
+            clock.return_value = 7015 * ns
+            self.assertEqual(pause.active_time(), 15)
+
+    def test_adb_retry_does_not_retry_a_stale_observation_or_send_the_input(self):
+        send = Mock()
+        shell = pause.shell_method(send)
+        attempts = []
+
+        @adb_retry
+        def click(device):
+            attempts.append(1)
+            self.gate.set_paused(True)
+            self.gate.set_paused(False)
+            return shell(device, ['input', 'tap', '1', '2'])
+
+        with pause.observation_input(pause.current_generation()):
+            with self.assertRaises(pause.ObservationInterrupted):
+                click(self.device)
+        self.assertEqual(len(attempts), 1)
+        send.assert_not_called()
+        self.assertEqual(self.gate.waiting_for_frame.value, 0)
+
+    def test_older_backend_gate_does_not_crash_a_new_worker(self):
+        del self.gate.clock
+        with patch.object(pause.time, 'monotonic', return_value=12):
+            self.assertEqual(pause.active_time(), 12)
 
     def test_two_real_workers_are_isolated(self):
         ctx = multiprocessing.get_context('spawn')
