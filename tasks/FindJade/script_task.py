@@ -41,7 +41,19 @@ class ScriptTask(GameUi, FindJadeAssets):
             return now.replace(hour=5, minute=0, second=0, microsecond=0)
         return (now - timedelta(days=1)).replace(hour=18, minute=0, second=0, microsecond=0)
 
+    def _evening_start(self, now):
+        hour, minute = (19, 0) if self.config.config_name == 'oas_leveling' else (18, 5)
+        return now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+
     def run(self):
+        if self.config.config_name == 'oas_leveling':
+            now = datetime.now()
+            evening_start = self._evening_start(now)
+            # A saved due time or a retry can reach the scheduler after the 18:00 refresh.
+            if 18 <= now.hour and now < evening_start:
+                self.set_next_run('FindJade', server=False, target=evening_start)
+                logger.info('FindJade deferred until evening start: %s', evening_start)
+                raise TaskEnd('FindJade')
         logger.info('FindJade report policy loaded: stage-only-report-v1')
         global SwitchAccount
         from tasks.Restart import login
@@ -501,7 +513,7 @@ class ScriptTask(GameUi, FindJadeAssets):
         if success:
             minute = 1 if self.config.config_name == 'oas_leveling' else 5
             if 5 <= now.hour < 18:
-                self.set_next_run(task, server=False, target=now.replace(hour=18, minute=minute, second=0, microsecond=0))
+                self.set_next_run(task, server=False, target=self._evening_start(now))
             elif now.hour < 5:
                 self.set_next_run(task, server=False, target=now.replace(hour=5, minute=minute, second=0, microsecond=0))
             else:
