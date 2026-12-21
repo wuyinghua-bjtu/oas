@@ -15,10 +15,11 @@ from PIL import Image
 
 from module.atom.image import RuleImage
 from module.device.control import Control
-from module.exception import TaskEnd
+from module.exception import GamePageUnknownError, GameTooManyClickError, TaskEnd
 from tasks.KekkaiActivation.assets import KekkaiActivationAssets
 from tasks.KekkaiActivation.config import CardType
 from tasks.KekkaiActivation.script_task import ScriptTask
+from tasks.Utils.config_enum import ShikigamiClass
 
 
 MODULE = 'tasks.KekkaiActivation.script_task'
@@ -34,6 +35,101 @@ class ActivationStateTests(unittest.TestCase):
         task.realm_goto_grown = enter_growth
         with self.assertRaises(TaskEnd):
             task.check_max_lv()
+
+    def growth_task(self):
+        task = self.task((ScriptTask.I_RS_N_SELECTED,))
+        task.click = Mock(return_value=True)
+        return task
+
+    @patch(MODULE + '.time.sleep')
+    @patch(MODULE + '.Timer')
+    def test_growth_tries_a_different_candidate_if_first_leaves_slot_empty(self, timer, _sleep):
+        task = self.growth_task()
+        vacancy = frozenset({6})
+        task._own_growth_vacancies = Mock(side_effect=[vacancy, vacancy, frozenset(), frozenset()])
+        timer.return_value.start.return_value.reached.side_effect = [True, False]
+        task._fill_own_growth_slots(ShikigamiClass.N)
+        self.assertEqual([call.args[0] for call in task.click.call_args_list],
+                         [task.C_SHIKIGAMI_LEFT_7, task.C_SHIKIGAMI_LEFT_6])
+
+    @patch(MODULE + '.time.sleep')
+    @patch(MODULE + '.Timer')
+    def test_growth_tries_each_candidate_only_once_when_slot_stays_empty(self, timer, _sleep):
+        task = self.growth_task()
+        task._own_growth_vacancies = Mock(return_value=frozenset({6}))
+        timer.return_value.start.return_value.reached.return_value = True
+        task._fill_own_growth_slots(ShikigamiClass.N)
+        self.assertEqual([call.args[0] for call in task.click.call_args_list],
+                         [getattr(task, f'C_SHIKIGAMI_LEFT_{i}') for i in range(7, 0, -1)])
+
+    @patch(MODULE + '.time.sleep')
+    @patch(MODULE + '.Timer')
+    def test_growth_does_not_click_again_when_screen_disappears(self, timer, _sleep):
+        task = self.growth_task()
+        task._own_growth_vacancies = Mock(side_effect=[frozenset({6}), None])
+        timer.return_value.start.return_value.reached.return_value = True
+        task._fill_own_growth_slots(ShikigamiClass.N)
+        task.click.assert_called_once_with(task.C_SHIKIGAMI_LEFT_7)
+
+    @patch(MODULE + '.time.sleep')
+    @patch(MODULE + '.Timer')
+    def test_growth_requires_two_frames_to_confirm_a_filled_slot(self, timer, _sleep):
+        task = self.growth_task()
+        vacancy, filled = frozenset({6}), frozenset()
+        task._own_growth_vacancies = Mock(side_effect=[vacancy, filled, vacancy, filled, filled])
+        timer.return_value.start.return_value.reached.side_effect = [False, True, False]
+        task._fill_own_growth_slots(ShikigamiClass.N)
+        self.assertEqual(task.click.call_count, 2)
+
+    def test_growth_checks_the_requested_filter_before_clicking(self):
+        task = self.growth_task()
+        task._own_growth_vacancies = Mock(return_value=frozenset({6}))
+        task._fill_own_growth_slots(ShikigamiClass.R)
+        task.click.assert_not_called()
+
+    def test_growth_ignores_vacancy_behind_an_unhandled_confirmation(self):
+        task = self.task((ScriptTask.I_RS_RECORDS_SHIKI, ScriptTask.I_UI_BACK_BLUE,
+                          ScriptTask.I_DETECT_EMPTY_6, ScriptTask.I_UI_CONFIRM_SAMLL))
+        self.assertIsNone(task._own_growth_vacancies())
+
+    @patch(MODULE + '.time.sleep')
+    @patch(MODULE + '.Timer')
+    def test_return_from_card_page_requires_two_realm_frames(self, timer, _sleep):
+        task = self.task()
+        task.appear_multi_scale = Mock(return_value=True)
+        task.appear_then_click = Mock(return_value=True)
+        frames = iter([{task.I_A_AUTO_INVITE}, {task.I_REALM_SHIN}, {task.I_REALM_SHIN}])
+        task.screenshot = Mock(side_effect=lambda: setattr(task, '_frame', next(frames)))
+        task.appear.side_effect = lambda rule, **kwargs: rule in task._frame
+        timer.return_value.start.return_value.reached.return_value = False
+        self.assertTrue(task._return_to_own_realm(task.I_UI_BACK_RED, task.I_A_CHECK_CARD,
+                                                task.I_A_AUTO_INVITE))
+        self.assertEqual(task.screenshot.call_count, 3)
+        task.appear_then_click.assert_called_once_with(task.I_UI_BACK_RED, interval=2.5)
+
+    def test_optional_growth_timeout_restores_verified_card_expiry(self):
+        task = self.task()
+        task._verified_card_expiry = datetime(2026, 12, 22, 18, 43, 25)
+        task._return_to_own_realm = Mock(return_value=True)
+        task.check_max_lv = Mock(side_effect=TaskEnd('growth entry timed out'))
+        task._finish_after_activation(SimpleNamespace(exchange_max=True, shikigami_class=ShikigamiClass.N))
+        task.set_next_run.assert_called_once_with('KekkaiActivation', target=task._verified_card_expiry)
+
+    def test_optional_cleanup_click_guard_does_not_retry_activation(self):
+        task = self.task()
+        task._return_to_own_realm = Mock(return_value=True)
+        task.check_max_lv = Mock(side_effect=GameTooManyClickError('click guard'))
+        task._finish_after_activation(SimpleNamespace(exchange_max=True, shikigami_class=ShikigamiClass.N))
+        task.set_next_run.assert_not_called()
+
+    def test_unknown_courtyard_return_does_not_retry_activation(self):
+        task = self.task()
+        task._return_to_own_realm = Mock(return_value=True)
+        task.ui_get_current_page = Mock(side_effect=GamePageUnknownError('return unconfirmed'))
+        task.ui_goto = Mock()
+        task._finish_after_activation(SimpleNamespace(exchange_max=False))
+        task.set_next_run.assert_not_called()
+        task.ui_goto.assert_not_called()
 
     def task(self, visible=()):
         task = object.__new__(ScriptTask)

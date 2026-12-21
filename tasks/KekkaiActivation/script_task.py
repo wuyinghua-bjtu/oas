@@ -14,7 +14,7 @@ from module.atom.image_grid import ImageGrid
 from module.atom.image import RuleImage
 from module.base.utils import point2str
 from module.logger import logger
-from module.exception import TaskEnd
+from module.exception import GamePageUnknownError, GameStuckError, GameTooManyClickError, TaskEnd
 
 from tasks.KekkaiUtilize.script_task import ScriptTask as KU
 from tasks.KekkaiUtilize.utils import CardClass
@@ -29,6 +29,7 @@ from tasks.KekkaiActivation.config import CardType
 class ScriptTask(KU, KekkaiActivationAssets):
 
     def run(self):
+        logger.info('KekkaiActivation: verified-growth-fill-v1')
         con = self.config.kekkai_activation.activation_config
         self.ui_get_current_page()
         self._goto_guild_or_retry(task='KekkaiActivation')
@@ -40,28 +41,54 @@ class ScriptTask(KU, KekkaiActivationAssets):
         self.goto_realm()
 
         if con.exchange_before:
-            self.check_max_lv(con.shikigami_class)
+            if not self.check_max_lv(con.shikigami_class):
+                self._retry_activation('式神育成结束后未能确认返回结界')
         # 收取经验
         self.harvest_card()
         # 开始挂卡
         self.run_activation(con)
-        while 1:
-            # 关闭到结界界面
-            self.screenshot()
-            if self.appear(self.I_REALM_SHIN):
-                break
-            if self.appear(self.I_SHI_GROWN):
-                break
-            if self.appear_then_click(self.I_UI_BACK_RED, interval=1):
-                continue
-
-        if con.exchange_max:
-            self.check_max_lv(con.shikigami_class)
-        # self.back_guild()
-        self.ui_get_current_page()
-        self.ui_goto(page_main)
-
+        self._finish_after_activation(con)
         raise TaskEnd('KekkaiActivation')
+
+    def _finish_after_activation(self, con):
+        # The card and its expiry have already been verified. A failure in
+        # optional cleanup must not schedule another activation in one minute.
+        try:
+            if not self._return_to_own_realm(self.I_UI_BACK_RED, self.I_A_CHECK_CARD,
+                                             self.I_A_AUTO_INVITE):
+                logger.warning('Card verified; could not confirm return to own realm')
+                return
+            if con.exchange_max and not self.check_max_lv(con.shikigami_class):
+                logger.warning('Card verified; could not confirm exit from growth')
+                return
+            self.ui_get_current_page()
+            self.ui_goto(page_main)
+        except TaskEnd:
+            # The inherited growth entry schedules a short retry on timeout.
+            self.set_next_run('KekkaiActivation', target=self._verified_card_expiry)
+            logger.warning('Card verified; growth entry deferred, keeping card expiry')
+        except (GamePageUnknownError, GameStuckError, GameTooManyClickError) as error:
+            logger.warning('Card verified; stopped optional cleanup safely: %s', error)
+
+    def _return_to_own_realm(self, back, *page_markers):
+        deadline = Timer(15).start()
+        back_clicks = 0
+        realm_seen = False
+        while 1:
+            self.screenshot()
+            if self.appear(self.I_REALM_SHIN) and self.appear_multi_scale(self.I_SHI_GROWN):
+                if realm_seen:
+                    return True
+                realm_seen = True
+            else:
+                realm_seen = False
+            if deadline.reached():
+                return False
+            if (not realm_seen and back_clicks < 2
+                    and any(self.appear(marker) for marker in page_markers)
+                    and self.appear_then_click(back, interval=2.5)):
+                back_clicks += 1
+            time.sleep(0.2)
 
     @cached_property
     def dict_card_image(self) -> dict:
@@ -174,7 +201,8 @@ class ScriptTask(KU, KekkaiActivationAssets):
                 or first - second > timedelta(seconds=30)):
             self._retry_activation('Active card remaining time was not verified')
         logger.info('Activation remaining time verified: %s -> %s', first, second)
-        self.set_next_run('KekkaiActivation', target=datetime.now() + second)
+        self._verified_card_expiry = datetime.now() + second
+        self.set_next_run('KekkaiActivation', target=self._verified_card_expiry)
 
     def goto_cards(self):
         """
@@ -404,37 +432,71 @@ class ScriptTask(KU, KekkaiActivationAssets):
         self.set_next_run("KekkaiActivation", target=next_run)
         raise TaskEnd
 
-    def check_max_lv(self, shikigami_class: ShikigamiClass = ShikigamiClass.N):
+    def check_max_lv(self, shikigami_class: ShikigamiClass = ShikigamiClass.N) -> bool:
         """
         在结界界面，进入式神育成，检查是否有满级的，如果有就换下一个
         退出的时候还是结界界面
         :return:
         """
         self.realm_goto_grown(task='KekkaiActivation')
-        if self.appear(self.I_RS_LEVEL_MAX):
-            # 存在满级的式神
-            logger.info('Exist max level shikigami and replace it')
-            self.unset_shikigami_max_lv()
-            self.switch_shikigami_class(shikigami_class)
-            self.set_shikigami(shikigami_order=7, stop_image=self.I_RS_NO_ADD)
-        else:
-            logger.info('No max level shikigami')
-        if self.detect_no_shikigami():
-            logger.warning('There are no any shikigami grow room')
-            self.switch_shikigami_class(shikigami_class)
-            self.set_shikigami(shikigami_order=7, stop_image=self.I_RS_NO_ADD)
+        try:
+            if self._own_growth_vacancies() is None:
+                logger.warning('Own growth screen unconfirmed; skip replacing shikigami')
+                return self._return_to_own_realm(self.I_UI_BACK_BLUE, self.I_RS_RECORDS_SHIKI)
+            if self.appear(self.I_RS_LEVEL_MAX):
+                logger.info('Exist max level shikigami and replace it')
+                self.unset_shikigami_max_lv()
+            if self._own_growth_vacancies():
+                self.switch_shikigami_class(shikigami_class)
+                self._fill_own_growth_slots(shikigami_class)
+        except (GameStuckError, GameTooManyClickError) as error:
+            logger.warning('Stopped replacing growth shikigami safely: %s', error)
+        return self._return_to_own_realm(self.I_UI_BACK_BLUE, self.I_RS_RECORDS_SHIKI)
 
-        # 回到结界界面
-        while 1:
-            self.screenshot()
+    def _own_growth_vacancies(self) -> frozenset[int] | None:
+        if not (self.appear(self.I_RS_RECORDS_SHIKI) and self.appear(self.I_UI_BACK_BLUE)):
+            return None
+        if any(self.appear(marker) for marker in (self.I_U_CONFIRM_SMALL, self.I_UI_CONFIRM,
+                                                  self.I_UI_CONFIRM_SAMLL, self.I_U_CONFIRM_ALTERNATE)):
+            return None
+        return frozenset(index for index in range(1, 7)
+                         if self.appear(getattr(self, f'I_DETECT_EMPTY_{index}')))
 
-            if self.appear(self.I_REALM_SHIN) and self.appear_multi_scale(self.I_SHI_GROWN):
-                self.screenshot()
-                if not self.appear(self.I_REALM_SHIN):
-                    continue
+    def _fill_own_growth_slots(self, shikigami_class: ShikigamiClass):
+        selected = getattr(self, f'I_RS_{shikigami_class.name}_SELECTED')
+        self.screenshot()
+        remaining = self._own_growth_vacancies()
+        for index in range(7, 0, -1):
+            if not remaining or not self.appear(selected):
                 break
-            if self.appear_then_click(self.I_UI_BACK_BLUE, interval=2.5):
-                continue
+            self.click(getattr(self, f'C_SHIKIGAMI_LEFT_{index}'))
+            # A click is not a placement. The same growth screen must show a
+            # strict reduction in empty slots before we count any progress.
+            response = Timer(3).start()
+            previous_reduction = None
+            while 1:
+                self.screenshot()
+                observed = self._own_growth_vacancies()
+                if observed is not None and self.appear(selected) and observed != remaining:
+                    if not observed < remaining:
+                        logger.warning('Growth slots changed unexpectedly; no further candidates clicked')
+                        return
+                    if observed == previous_reduction:
+                        logger.info('Growth slots filled: %d -> %d empty', len(remaining), len(observed))
+                        remaining = observed
+                        break
+                    previous_reduction = observed
+                else:
+                    previous_reduction = None
+                if response.reached():
+                    if observed != remaining or not self.appear(selected):
+                        logger.warning('Growth screen, filter or slot change unconfirmed; no further candidates clicked')
+                        return
+                    break
+                time.sleep(0.2)
+        if remaining:
+            logger.warning('Growth fill stopped with %d empty slot(s); no repeated candidate clicks',
+                           len(remaining))
 
     def harvest_card(self):
         """
