@@ -42,7 +42,7 @@ class ScriptTask(GameUi, FindJadeAssets):
         return (now - timedelta(days=1)).replace(hour=18, minute=0, second=0, microsecond=0)
 
     def _evening_start(self, now):
-        hour, minute = (19, 0) if self.config.config_name == 'oas_leveling' else (18, 5)
+        hour, minute = (19, 30) if self.config.config_name == 'oas_leveling' else (18, 5)
         return now.replace(hour=hour, minute=minute, second=0, microsecond=0)
 
     def run(self):
