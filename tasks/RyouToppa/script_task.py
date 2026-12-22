@@ -1,6 +1,7 @@
 # This Python file uses the following encoding: utf-8
 # @author runhey
 # github https://github.com/runhey
+import importlib
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -145,6 +146,10 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RyouToppaAssets):
         执行
         :return:
         """
+        if self.config.config_name == 'oas1':
+            from tasks.GameUi import six_reward
+            importlib.reload(six_reward)
+            logger.info('RyouToppa Six Realms reward recovery loaded: %s', six_reward.SIX_REWARD_VERSION)
         ryou_config = self.config.ryou_toppa
         now = datetime.now()
         self._manual_attack_interval = self._consume_manual_run()
