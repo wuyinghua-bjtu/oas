@@ -111,6 +111,11 @@ class MoonSea(MoonSeaMap, MoonSeaL101, MoonSeaL102, MoonSeaL103, MoonSeaL104, Mo
                 if self.appear(self.I_MSTART):
                     logger.info('Moon Sea abandoned round returned; starting a fresh round')
                     return
+                if self.config.config_name == 'oas1':
+                    from tasks.GameUi.six_reward import dismiss_six_reward
+                    if dismiss_six_reward(self, reader_type=RuleOcr):
+                        time.sleep(0.5)
+                        continue
                 if self.ui_reward_appear_click():
                     continue
                 if self.appear_then_click(self.I_UI_CONFIRM_SAMLL, interval=1):

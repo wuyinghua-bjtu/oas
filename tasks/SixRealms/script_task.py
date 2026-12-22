@@ -40,33 +40,44 @@ class ScriptTask(GameUi, SwitchSoul, MoonSea):
         return self.config.model.six_realms
 
     def run(self):
+        if self.config.config_name == 'oas1':
+            from tasks.GameUi import six_reward
+            importlib.reload(six_reward)
+            logger.info('SixRealms startup recovery loaded: abandon-handoff-v1; %s', six_reward.SIX_REWARD_VERSION)
         self._progress_guard = moon_sea.MoonSeaProgressGuard(clock.monotonic())
         self._startup_deadline = clock.monotonic() + 180
-        self.dismiss_pending_rewards()
-        if self.in_active_battle():
-            self.resume_active_battle()
-        elif getattr(self, '_defeat_retries', 0):
-            self.run_l104()
-        elif self.resume_island_encounter():
-            self.screenshot()
-        resume_map = (self.on_moon_map() or self.appear(self.I_STORE_EXIT)
-                      or self.on_trial_selection() or self.appear(self.I_MFIRST_SKILL)
-                      or self.appear(self.I_BOSS_FIRE) or self.appear(self.I_BOSS_SHARE)
-                      or self.appear(self.I_MSTART) or self.appear(self.I_MCONINUE))
-        if not resume_map and self._config.switch_soul_config.enable:
-            self.ui_get_current_page()
-            self.ui_goto(page_shikigami_records)
-            self.run_switch_soul(self._config.switch_soul_config.switch_group_team)
-        if not resume_map and self._config.switch_soul_config.enable_switch_by_name:
-            self.ui_get_current_page()
-            self.ui_goto(page_shikigami_records)
-            self.run_switch_soul_by_name(self._config.switch_soul_config.group_name, self._config.switch_soul_config.team_name)
-        if not resume_map:
-            self.ui_get_current_page()
-            if not self.appear(self.I_CHECK_SIX_GATES):
-                if not self.ui_goto(page_exploration):
-                    raise GameStuckError('六道之门未返回探索页，保留当前进度')
-                self.enter_six_gates_by_label()
+        try:
+            self.dismiss_pending_rewards()
+            if self.in_active_battle():
+                self.resume_active_battle()
+            elif getattr(self, '_defeat_retries', 0):
+                self.run_l104()
+            elif self.resume_island_encounter():
+                self.screenshot()
+            resume_map = (self.on_moon_map() or self.appear(self.I_STORE_EXIT)
+                          or self.on_trial_selection() or self.appear(self.I_MFIRST_SKILL)
+                          or self.appear(self.I_BOSS_FIRE) or self.appear(self.I_BOSS_SHARE)
+                          or self.appear(self.I_MSTART) or self.appear(self.I_MCONINUE))
+            if not resume_map and self._config.switch_soul_config.enable:
+                self.ui_get_current_page()
+                self.ui_goto(page_shikigami_records)
+                self.run_switch_soul(self._config.switch_soul_config.switch_group_team)
+            if not resume_map and self._config.switch_soul_config.enable_switch_by_name:
+                self.ui_get_current_page()
+                self.ui_goto(page_shikigami_records)
+                self.run_switch_soul_by_name(self._config.switch_soul_config.group_name, self._config.switch_soul_config.team_name)
+            if not resume_map:
+                self.ui_get_current_page()
+                if not self.appear(self.I_CHECK_SIX_GATES):
+                    if not self.ui_goto(page_exploration):
+                        raise GameStuckError('六道之门未返回探索页，保留当前进度')
+                    self.enter_six_gates_by_label()
+        except moon_sea.MoonSeaRoundAbandoned:
+            # The screenshot hook can abandon during startup navigation, before
+            # the round loop owns the result. Close it before entering the batch.
+            self.__dict__.pop('_lucky_box_pending', None)
+            logger.info('SixRealms startup caught abandoned round: abandon-handoff-v1')
+            self.return_after_abandon()
 
         self.__dict__.pop('_startup_deadline', None)
         self.run_moon_sea()
