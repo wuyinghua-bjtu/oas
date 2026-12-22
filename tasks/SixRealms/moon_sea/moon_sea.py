@@ -18,6 +18,7 @@ from tasks.SixRealms.moon_sea.l105 import MoonSeaL105
 from tasks.SixRealms.common import MoonSeaType
 from module.exception import GameStuckError
 from module.atom.ocr import RuleOcr
+from tasks.GameUi import six_reward
 
 
 class MoonSeaRoundAbandoned(Exception):
@@ -55,13 +56,18 @@ class MoonSea(MoonSeaMap, MoonSeaL101, MoonSeaL102, MoonSeaL103, MoonSeaL104, Mo
         rows = reader.detect_and_ocr(self.device.image)
         if not any(row.ocr_text.replace(' ', '') == '获得奖励' for row in rows):
             return False
-        self.device.click(640, 680, control_name='six_realms_verified_reward_continue')
+        x = six_reward.SIX_OVERLAY_SAFE_X if six_reward.use_six_chat_recovery(self) else 640
+        self.device.click(x, 680, control_name='six_realms_verified_reward_continue')
         return True
 
     def screenshot(self):
         if getattr(self, '_boss_wait_active', False):
             self.device.detect_record.add('BATTLE_STATUS_S')
         image = super().screenshot()
+        if six_reward.use_six_chat_recovery(self):
+            while six_reward.dismiss_six_chat(self):
+                time.sleep(0.35)
+                image = super().screenshot()
         guard = self.__dict__.get('_progress_guard')
         if guard is not None:
             guard.observe(self.device.image, time.monotonic(),
@@ -544,7 +550,12 @@ class MoonSea(MoonSeaMap, MoonSeaL101, MoonSeaL102, MoonSeaL103, MoonSeaL104, Mo
             if self.appear_then_click(self.I_BOSS_GET_EXP, interval=1):
                 continue
             if self.appear(self.I_BOSS_SHARE):
-                self.click(self.I_BOSS_SHUTU, interval=2)
+                if six_reward.use_six_chat_recovery(self):
+                    self.device.click(six_reward.SIX_OVERLAY_SAFE_X, 650,
+                                      control_name='six_realms_settlement_safe_back')
+                    time.sleep(1)
+                else:
+                    self.click(self.I_BOSS_SHUTU, interval=2)
         raise GameStuckError('六道结算返回未确认，不能计为完成')
 
     def select_shikigami_and_confirm(self):

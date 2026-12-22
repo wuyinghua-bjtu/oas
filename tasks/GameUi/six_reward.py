@@ -1,13 +1,50 @@
-"""Dismiss confirmed Six Realms item overlays without crediting a round."""
+"""Dismiss confirmed Six Realms item or chat overlays without crediting a round."""
 import re
 
+import cv2
 import numpy as np
 
 from module.atom.ocr import RuleOcr
 from module.exception import GamePageUnknownError
+from module.logger import logger
+from tasks.GlobalGame.assets import GlobalGameAssets
 
 
-SIX_REWARD_VERSION = 'verified-summary-sides-v2'
+SIX_REWARD_VERSION = 'verified-summary-and-chat-v3'
+SIX_OVERLAY_SAFE_X = 960
+
+
+def six_chat_visible(image):
+    if not isinstance(image, np.ndarray) or image.shape != (720, 1280, 3):
+        return False
+    button = GlobalGameAssets.I_CHAT_CLOSE_BUTTON
+    # A full, undimmed collapse arrow at its registered position identifies
+    # both writable and read-only channels without relying on chat text.
+    region = button.corp(image)
+    template = button.image
+    if region.shape != template.shape:
+        return False
+    return float(cv2.matchTemplate(region, template, cv2.TM_SQDIFF_NORMED)[0, 0]) <= .035
+
+
+def dismiss_six_chat(task):
+    """Collapse a verified expanded chat panel without using Android Back."""
+    attempts = task.__dict__.get('_six_chat_taps', 0)
+    if not six_chat_visible(getattr(task.device, 'image', None)):
+        if attempts:
+            task._six_chat_taps = 0
+            logger.info('Six Realms chat arrow cleared on a fresh frame')
+        return False
+    if attempts >= 3:
+        raise GamePageUnknownError('六道聊天三次点击收起箭头后仍未关闭，保留进度')
+    x, y, _, _ = GlobalGameAssets.I_CHAT_CLOSE_BUTTON.roi_back
+    task.device.click(x + 25, y + 63, control_name='six_chat_verified_collapse_arrow')
+    task._six_chat_taps = attempts + 1
+    return True
+
+
+def use_six_chat_recovery(task):
+    return getattr(getattr(task, 'config', None), 'config_name', None) == 'oas1'
 
 
 def _reward_layout(image, reader_type):
@@ -52,7 +89,7 @@ def dismiss_six_reward(task, reader_type=RuleOcr):
     layout = _reward_layout(getattr(task.device, 'image', None), reader_type)
     if layout is None:
         task._six_reward_taps = 0
-        return False
+        return use_six_chat_recovery(task) and dismiss_six_chat(task)
     task.screenshot()
     if _reward_layout(task.device.image, reader_type) != layout:
         # The first observation is stale. Let navigation re-evaluate the page.
@@ -62,7 +99,10 @@ def dismiss_six_reward(task, reader_type=RuleOcr):
         raise GamePageUnknownError('Six Realms reward did not close after three verified taps')
     task._six_reward_taps = attempts + 1
     if layout == 'summary_sides':
-        task.device.click(640, 650, control_name='six_reward_dismiss_summary_v2')
+        if use_six_chat_recovery(task):
+            task.device.click(SIX_OVERLAY_SAFE_X, 650, control_name='six_reward_dismiss_summary_v3')
+        else:
+            task.device.click(640, 650, control_name='six_reward_dismiss_summary_v2')
     else:
         task.device.click(960, 650, control_name='six_reward_dismiss')
     return True
