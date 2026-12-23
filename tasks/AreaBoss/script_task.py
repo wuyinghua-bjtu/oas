@@ -11,6 +11,7 @@ import json
 from datetime import datetime, timedelta
 from pathlib import Path
 from module.atom.click import RuleClick
+from module.atom.ocr import RuleOcr
 from tasks.base_task import BaseTask
 from tasks.Component.GeneralBattle.general_battle import GeneralBattle
 from tasks.GameUi.game_ui import GameUi
@@ -34,7 +35,14 @@ class NoEligibleBounty(GameStuckError):
     """No accessible bounty could be confirmed at ultra difficulty."""
 
 
+class AreaBossResultUnknown(GameStuckError):
+    """An interrupted challenge does not yet have readable game evidence."""
+
+
 class ScriptTask(GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
+    RESULT_RECOVERY_VERSION = 'area-boss-rank-recovery-v1'
+    O_AB_GROUP_RANK = RuleOcr(roi=(890,415,95,85), area=(890,415,95,85),
+                              mode='Single', method='Default', keyword='', name='ab_group_rank')
     # Keep both ends of the gesture inside the scrollable list.  The older
     # diagonal gestures can begin outside the list and fail to move it.
     S_BOUNTY_TO_TOP = RuleSwipe(roi_front=(1000,270,1,1), roi_back=(1000,640,1,1), mode='default', name='bounty_to_top')
@@ -55,23 +63,22 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
         marker = Path('config') / f'.area_boss_{self.config.config_name}_daily_progress'
         day = datetime.now().date()
         try:
-            progress = marker.read_text(encoding='utf-8').strip() if marker.exists() else ''
+            raw = marker.read_text(encoding='utf-8').strip() if marker.exists() else ''
+            parts = raw.split(':', 2)
+            progress = ':'.join(parts[:2])
             favorite_done = progress in (f'{day}:favorite_complete', f'{day}:bounty_after_favorite')
             if progress in (f'{day}:first_battle', f'{day}:bounty_after_favorite'):
-                self.screenshot()
-                if not (self.is_in_real_battle(False) or self.battle_result_visible()):
-                    raise GameStuckError('已有未确认的悬赏鬼王战斗，请先确认结果')
-                logger.info('恢复等待当前悬赏鬼王战斗，不重复发起挑战')
-                stage = '等待已开始的悬赏鬼王战斗'
-                if not self.battle_wait(False):
-                    self._restore_favorite_progress(marker, day, favorite_done)
-                    raise AreaBossDefeated('已开始的悬赏鬼王战斗失败')
-                if not self.wait_until_appear(self.I_AB_CLOSE_RED, wait_time=25):
-                    raise GameStuckError('战斗后没有返回鬼王详情')
-                self.ui_click_until_disappear(self.I_AB_CLOSE_RED, interval=1)
-                progress = f'{day}:first_complete' if not favorite_done else f'{day}:both_complete'
+                stage = '核对悬赏鬼王战绩'
+                expected = parts[2] if len(parts) == 3 else self._legacy_pending_bounty(marker, day)
+                if not expected:
+                    raise AreaBossResultUnknown('旧断点缺少可核实的悬赏鬼王名称，已保留进度')
+                self._verify_pending_bounty(expected)
+                progress = f'{day}:both_complete' if favorite_done else f'{day}:first_complete'
                 marker.write_text(progress, encoding='utf-8')
             if progress == f'{day}:first_complete':
+                self.ui_get_current_page(skip_first_screenshot=False)
+                if not self.enter_area_boss():
+                    raise GameStuckError('恢复收藏挑战时无法进入地域鬼王')
                 stage = '挑战收藏中的鲤鱼精'
                 self.open_favorite_species(self.config.area_boss.boss.favorite_species)
                 self.fight_open_detail_preserving_debuffs()
@@ -101,7 +108,7 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
 
             stage = '查找人数最多的悬赏鬼王'
             try:
-                self.open_maximum_bounty()
+                bounty_name = self.open_maximum_bounty()
             except NoEligibleBounty as error:
                 if not favorite_done:
                     stage = '挑战收藏中的鲤鱼精'
@@ -115,7 +122,8 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
             stage = '挑战人数最多的悬赏鬼王'
             try:
                 pending_state = 'bounty_after_favorite' if favorite_done else 'first_battle'
-                self.fight_open_detail_preserving_debuffs(pending_marker=marker, pending_state=pending_state)
+                self.fight_open_detail_preserving_debuffs(
+                    pending_marker=marker, pending_state=pending_state, pending_bounty=bounty_name)
             except AreaBossDefeated:
                 # A confirmed defeat is safe to retry; an interrupted or
                 # unrecognized fight must keep its pending marker.
@@ -130,10 +138,86 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
             self._finish_daily_area_boss(marker)
         except GameSessionExpiredError:
             raise
+        except AreaBossResultUnknown as error:
+            logger.warning('地域鬼王暂缓核对：%s', error)
+            self.schedule_daily_area_boss(False)
         except Exception as error:
             logger.exception(f'地域鬼王失败：{stage}: {error}')
             self.notify_daily_failure(stage, error)
             self.schedule_daily_area_boss(False)
+
+    def _legacy_pending_bounty(self, marker, day):
+        """Bind a name-less marker to the same worker's preflight immediately before it."""
+        stamp = datetime.fromtimestamp(marker.stat().st_mtime)
+        if stamp.date() != day:
+            return None
+        log = Path('log') / f'{day}_{self.config.config_name}.txt'
+        pattern = re.compile(r'已确认已读取悬赏中人数最多的目标：([^，]+)，[0-9]+ 人')
+        names = set()
+        try:
+            with log.open(encoding='utf-8', errors='replace') as rows:
+                for row in rows:
+                    match = pattern.search(row)
+                    if not match:
+                        continue
+                    try:
+                        offset = (stamp - datetime.fromisoformat(row[:23])).total_seconds()
+                    except ValueError:
+                        continue
+                    if 0 <= offset <= 45:
+                        names.add(match[1].strip())
+        except FileNotFoundError:
+            return None
+        return next(iter(names)) if len(names) == 1 else None
+
+    def _verify_pending_bounty(self, expected):
+        self.screenshot()
+        if self.is_in_real_battle(False) or self.battle_result_visible() or self.is_in_prepare(False):
+            raise AreaBossResultUnknown('当前还有战斗画面，暂缓核对原悬赏战绩')
+        if self.appear(self.I_AB_CLOSE_RED) and self.appear(self.I_AB_DIFFICULTY_JI):
+            if self._read_detail_name() != expected:
+                self.ui_click_until_disappear(self.I_AB_CLOSE_RED, interval=1)
+                self._reopen_pending_bounty(expected)
+        else:
+            self._reopen_pending_bounty(expected)
+        rank = self._read_confirmed_group_rank()
+        if rank is None:
+            self.device.save_screenshot(genre='area_boss_rank_unconfirmed', interval=60)
+            self.go_back()
+            raise AreaBossResultUnknown(f'{expected}：未读到极十星小组名次，已保留断点，未重新挑战')
+        logger.info('已从游戏战绩补记悬赏完成：%s，极十星小组第 %s 名', expected, rank)
+        self.ui_click_until_disappear(self.I_AB_CLOSE_RED, interval=1)
+
+    def _reopen_pending_bounty(self, expected):
+        if self.appear(self.I_AB_CLOSE_RED) and self.appear(self.I_AB_DIFFICULTY_NORMAL):
+            self.ui_click_until_disappear(self.I_AB_CLOSE_RED, interval=1)
+        if self.ui_get_current_page(skip_first_screenshot=False) == page_login:
+            raise GameSessionExpiredError('核对地域鬼王战绩前需要恢复登录')
+        if not self.enter_area_boss():
+            raise AreaBossResultUnknown('核对悬赏战绩时无法进入地域鬼王地图')
+        self._open_named_bounty(expected)
+        self.screenshot()
+        if self.appear(self.I_AB_DIFFICULTY_NORMAL):
+            self.switch_difficulty(True)
+        if self._read_detail_name() != expected:
+            raise AreaBossResultUnknown(f'极难度详情与原悬赏不符：{expected}')
+
+    def _read_confirmed_group_rank(self):
+        previous = None
+        for _ in range(5):
+            self.screenshot()
+            rank = None
+            if (self.appear(self.I_AB_CLOSE_RED) and self.appear(self.I_AB_DIFFICULTY_JI)
+                    and self.appear(self.I_AB_SELECTED_TEN) and not self.appear(self.I_AB_GROUP_RANK_NONE)):
+                raw = self.O_AB_GROUP_RANK.ocr_single(self.device.image) or ''
+                match = re.fullmatch(r'(?:第)?([1-9][0-9]{0,4})(?:名)?', re.sub(r'\s+', '', raw))
+                if match:
+                    rank = int(match[1])
+            if rank is not None and rank == previous:
+                return rank
+            previous = rank
+            time.sleep(0.3)
+        return None
 
     @staticmethod
     def _restore_favorite_progress(marker, day, favorite_done):
@@ -273,19 +357,46 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
         if not candidates:
             raise NoEligibleBounty('没有确认支持极难度的悬赏鬼王')
         expected, count = max(candidates.items(), key=lambda item: item[1])
+        self._open_named_bounty(expected, require_challenge=True)
+        logger.info('已确认已读取悬赏中人数最多的目标：%s，%s 人', expected, count)
+        return expected
+
+    def _open_named_bounty(self, expected, require_challenge=False):
+        groups = (
+            (False, (self.C_AB_BOSS_REWARD_PHOTO_1, self.C_AB_BOSS_REWARD_PHOTO_2,
+                     self.C_AB_BOSS_REWARD_PHOTO_3)),
+            (True, (self.C_AB_BOSS_REWARD_PHOTO_MINUS_3, self.C_AB_BOSS_REWARD_PHOTO_MINUS_2,
+                    self.C_AB_BOSS_REWARD_PHOTO_MINUS_1)),
+        )
         for bottom, positions in groups:
             self._position_reward_list(bottom=bottom)
             for position in positions:
                 self.open_filter()
-                if not self.open_boss_detail(position, 3):
+                if require_challenge:
+                    opened = self.open_boss_detail(position, 3)
+                else:
+                    opened = self._open_bounty_detail_for_result(position)
+                if not opened:
                     continue
-                name = self._read_detail_name()
+                try:
+                    name = self._read_detail_name()
+                except GameStuckError:
+                    self.ui_click_until_disappear(self.I_AB_CLOSE_RED, interval=1)
+                    continue
                 if name == expected and self.supports_ultra_difficulty():
-                    logger.info('已确认已读取悬赏中人数最多的目标：%s，%s 人', expected, count)
                     return
-                logger.warning('重新定位悬赏时遇到 %s，继续查找 %s', name, expected)
                 self.ui_click_until_disappear(self.I_AB_CLOSE_RED, interval=1)
-        raise GameStuckError(f'无法重新找到已读取人数最多的悬赏鬼王：{expected}')
+        if require_challenge:
+            raise GameStuckError(f'无法重新找到已读取人数最多的悬赏鬼王：{expected}')
+        raise AreaBossResultUnknown(f'悬赏列表中未能重新打开原鬼王：{expected}')
+
+    def _open_bounty_detail_for_result(self, position):
+        self.screenshot()
+        if not self.appear(self.I_AB_FILTER_TITLE_REWARD):
+            return False
+        if not self.click(position):
+            return False
+        return self.wait_until_appear(self.I_AB_CLOSE_RED, wait_time=3)
 
     def open_favorite_species(self, expected):
         if not expected:
@@ -353,10 +464,14 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
                 raise GameStuckError('切换十星后未能恢复原有减益')
         logger.info(f'已确认极十星，保留 {sum(before)} 项减益')
 
-    def fight_open_detail_preserving_debuffs(self, pending_marker=None, pending_state='first_battle'):
+    def fight_open_detail_preserving_debuffs(self, pending_marker=None, pending_state='first_battle',
+                                             pending_bounty=None):
         self.ensure_ten_stars_preserving_debuffs()
         if pending_marker is not None:
-            pending_marker.write_text(f'{datetime.now().date()}:{pending_state}', encoding='utf-8')
+            if not pending_bounty or ':' in pending_bounty:
+                raise GameStuckError('未确认悬赏鬼王名称，未发起挑战')
+            pending_marker.write_text(
+                f'{datetime.now().date()}:{pending_state}:{pending_bounty}', encoding='utf-8')
         if not self.start_fight():
             raise AreaBossDefeated('地域鬼王挑战失败')
         if not self.wait_until_appear(self.I_AB_CLOSE_RED, wait_time=25):
@@ -388,6 +503,7 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
         con = self.config.area_boss.boss
 
         if con.daily_bounty_and_favorite:
+            logger.info('AreaBoss daily logic: %s', self.RESULT_RECOVERY_VERSION)
             self.run_daily_two_bosses()
             raise TaskEnd('AreaBoss')
 

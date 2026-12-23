@@ -102,7 +102,8 @@ class AreaBossRecoveryTests(unittest.TestCase):
             False, True, False, False, False, False, True])
         task._read_detail_challenge_count = Mock(return_value=100)
         task.ui_click_until_disappear = Mock()
-        ScriptTask.open_maximum_bounty(task)
+        task._open_named_bounty = lambda expected, **kwargs: ScriptTask._open_named_bounty(task, expected, **kwargs)
+        self.assertEqual(ScriptTask.open_maximum_bounty(task), 'eligible')
         task._read_detail_challenge_count.assert_called_once()
 
 
