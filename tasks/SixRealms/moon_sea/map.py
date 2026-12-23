@@ -142,12 +142,36 @@ class MoonSeaMap(MoonSeaSkills):
         return
 
     def island_encounter_visible(self):
-        box = (20, 0, 350, 100)
+        # Keep the full title banner in frame for the text detector.
+        box = (0, 0, 450, 125)
         reader = RuleOcr(roi=box, area=box, mode='Full', method='Default',
                          keyword='', name='six_realms_entered_island')
-        text = ''.join(row.ocr_text for row in reader.detect_and_ocr(self.device.image)).replace(' ', '')
-        return any(name in text for name in ('鏖战之屿', '战之屿', '星之屿', '神秘之屿',
-                                              '神秘之岛', '宁息之屿', '混沌之屿'))
+        titles = {'鏖战之屿', '鏖战之岛', '战之屿', '战之岛', '星之屿', '星之岛',
+                  '神秘之屿', '神秘之岛', '宁息之屿', '宁息之岛', '混沌之屿', '混沌之岛',
+                  '混池之屿', '混之屿'}
+        return any(island_label(row.ocr_text) in titles
+                   for row in reader.detect_and_ocr(self.device.image))
+
+    def click_center_island_label(self):
+        if self._moon_map_title_visible() is not True:
+            return False
+        box = (580, 350, 145, 155)
+        names = {'混沌', '混沌之屿', '混沌之岛', '神秘', '神秘之屿', '神秘之岛'}
+        # The animated map can obscure a label in either color rendition.
+        for reader_type in (StoneOcr, VerticalText):
+            reader = reader_type(roi=box, area=box, mode='Full', method='Default',
+                                 keyword='', name='six_realms_center_island_label')
+            candidates = [row for row in reader.detect_and_ocr(self.device.image)
+                          if island_label(row.ocr_text) in names and row.score >= 0.70
+                          and np.ptp(row.box[:, 1]) >= 60]
+            if len(candidates) != 1:
+                continue
+            row = candidates[0]
+            x, y = row.box.mean(axis=0) + box[:2]
+            self.device.click(int(x), int(y), control_name='six_realms_verified_center_island')
+            logger.info('SixRealms center island label confirmed: %s', island_label(row.ocr_text))
+            return True
+        return False
 
     def click_visible_island_label(self):
         box = (150, 150, 1000, 430)
@@ -186,7 +210,7 @@ class MoonSeaMap(MoonSeaSkills):
                 self.device.click(int(center_x), int(entry_y),
                                   control_name='six_realms_visible_island_entry')
                 return True
-        return False
+        return MoonSeaMap.click_center_island_label(self)
 
     def activate_store(self) -> bool:
         """

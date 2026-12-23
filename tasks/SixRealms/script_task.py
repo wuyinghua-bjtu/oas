@@ -30,6 +30,7 @@ from module.logger import logger
 for dependency in (skills, moon_map, l101, l102, l103, l104, l105, moon_sea):
     importlib.reload(dependency)
 MoonSea = moon_sea.MoonSea
+logger.info('SixRealms island recovery loaded: center-label-and-encounter-title')
 logger.info('SixRealms modules reloaded: skill priority and boss wait protection')
 
 

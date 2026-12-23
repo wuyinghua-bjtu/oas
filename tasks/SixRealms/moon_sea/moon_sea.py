@@ -342,13 +342,20 @@ class MoonSea(MoonSeaMap, MoonSeaL101, MoonSeaL102, MoonSeaL103, MoonSeaL104, Mo
         if self.appear(self.I_SKILL_REFRESH):
             self.select_skill(refresh=True)
             return True
-        box = (20, 0, 350, 100)
+        box = (0, 0, 450, 125)
         reader = RuleOcr(roi=box, area=box, mode='Full', method='Default',
                          keyword='', name='six_realms_resume_island')
-        text = ''.join(row.ocr_text for row in reader.detect_and_ocr(self.device.image))
-        if '战之屿' in text:
+        island_titles = ('战之屿', '战之岛', '星之屿', '星之岛', '混沌之屿',
+                         '混沌之岛', '混池之屿', '混之屿', '神秘之屿', '神秘之岛',
+                         '宁息之屿', '宁息之岛', '鏖战之屿', '鏖战之岛')
+        titles = {''.join(row.ocr_text.split()) for row in reader.detect_and_ocr(self.device.image)}
+        recognized = titles.intersection(island_titles)
+        if len(recognized) != 1:
+            return False
+        text = recognized.pop()
+        if '战之屿' in text or '战之岛' in text:
             self.run_l104()
-        elif '星之屿' in text:
+        elif '星之屿' in text or '星之岛' in text:
             self.run_l105()
         elif '混' in text and ('之屿' in text or '之岛' in text):
             self.run_103()
