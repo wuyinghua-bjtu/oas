@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 
 from module.exception import TaskEnd, RequestHumanTakeover, GameStuckError, GameTooManyClickError, GameSessionExpiredError, GamePageUnknownError
 from module.logger import logger
+from tasks.Component.SwitchAccount.connection_recovery import AccountSwitchConnectionError
 from tasks.Component.SwitchAccount.switch_account import SwitchAccount
 from tasks.FindJade import WantedQuestsEx
 from tasks.FindJade import black_gold
@@ -338,6 +339,7 @@ class ScriptTask(GameUi, FindJadeAssets):
         for attempt in range(2):
             try:
                 switcher=SwitchAccount(self.config,self.device,account)
+                switcher.recover_switch_connection = getattr(self, 'recover_switch_connection', False) is True
                 # Other tasks reuse this method and own their recovery policy.
                 owns_switch = isinstance(self, ScriptTask)
                 switcher.defer_unverified_sdk = owns_switch or sdk_login_roster is not None
@@ -374,6 +376,11 @@ class ScriptTask(GameUi, FindJadeAssets):
                     logger.warning('Could not identify %s; retrying the same account once', account.character)
                     continue
                 return False
+            except AccountSwitchConnectionError as error:
+                if attempt or not error.returned:
+                    raise
+                logger.warning('%s，稍候重试同一账号切换', error)
+                sleep(5)
             except GameSessionExpiredError:
                 if attempt:
                     raise

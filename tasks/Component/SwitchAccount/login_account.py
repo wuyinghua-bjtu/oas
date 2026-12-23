@@ -10,6 +10,9 @@ from module.atom.swipe import RuleSwipe
 from module.logger import logger
 from module.exception import GameStuckError
 from tasks.Component.SwitchAccount.assets import SwitchAccountAssets
+from tasks.Component.SwitchAccount.connection_recovery import (
+    AccountSwitchConnectionError, LOGIN_CONNECTION_RECOVERY_VERSION, connection_dialog,
+)
 from tasks.Component.SwitchAccount.switch_account_config import AccountInfo
 from tasks.Component.SwitchAccount.sdk_identity import SdkIdentity, clipped_domain
 from tasks.base_task import BaseTask
@@ -28,6 +31,37 @@ def dismiss_new_server_promotion(task):
 
 
 class LoginAccount(BaseTask, SwitchAccountAssets):
+    recover_switch_connection = False
+
+    def screenshot(self):
+        image = super().screenshot()
+        if not self.recover_switch_connection:
+            return image
+        hinted = '无法访问服务器' in self.__dict__.get('_remote_login_ocr_text', '')
+        visible, button = connection_dialog(image, hinted=hinted)
+        if not visible:
+            return image
+
+        logger.warning('切号遇到无法访问服务器，暂停原操作并尝试安全返回登录界面')
+        if button is None:
+            raise AccountSwitchConnectionError(returned=False)
+        self.device.click(*button, control_name='switch_connection_acknowledge')
+        recognized_frames = 0
+        for _ in range(6):
+            time.sleep(.5)
+            image = self.device.screenshot()
+            still_visible, _ = connection_dialog(image, hinted=True)
+            if not still_visible and any(self.appear(rule) for rule in (
+                    self.I_CHECK_LOGIN_FORM, self.I_SA_SWITCH_ACCOUNT_BTN,
+                    self.I_SA_NETEASE_GAME_LOGO, self.I_SA_LOGIN_FORM_APPLE)):
+                recognized_frames += 1
+                if recognized_frames == 2:
+                    self.device.click_record_clear()
+                    self.device.stuck_record_clear()
+                    raise AccountSwitchConnectionError(returned=True)
+            else:
+                recognized_frames = 0
+        raise AccountSwitchConnectionError(returned=False)
 
     def login_banner_matches(self, accountInfo):
         box = (450, 50, 400, 60)
@@ -535,9 +569,7 @@ class LoginAccount(BaseTask, SwitchAccountAssets):
                 if (accountInfo.account is None) or accountInfo.account == "" or identity.direct(ocrRes):
                     logger.info("current is the account we want:ocr result %s", ocrRes)
                     isAccountLogon = True
-                    # A close button that refuses to disappear must not be clicked
-                    # forever: the click guard then kills the task. Hand the
-                    # attempt back to the caller instead.
+                    # The inner close loop has its own bound for guild switches.
                     close_attempts += 1
                     if close_attempts > 6:
                         logger.warning('User center did not close after %s clicks; re-run the account switch',
@@ -603,6 +635,17 @@ class LoginAccount(BaseTask, SwitchAccountAssets):
             stop = click
         if stop is None:
             raise ValueError('ui_click_until_disappear requires a disappearance rule')
+        if self.recover_switch_connection and click is self.C_SA_LOGIN_FORM_USER_CENTER_CLOSE_BTN:
+            self.screenshot()
+            if not self.appear(stop):
+                return
+            self.click(click)
+            for _ in range(6):
+                time.sleep(.5)
+                self.screenshot()
+                if not self.appear(stop):
+                    return
+            raise GameStuckError('User center did not close after a single verified click')
         while 1:
             self.screenshot()
             if not self.appear(stop):

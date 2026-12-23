@@ -51,9 +51,13 @@ def reload_account_switching():
         importlib.reload(module)
     SwitchAccount = switch_account.SwitchAccount
     find_jade_module.SwitchAccount = SwitchAccount
+    logger.info('GuildQuickParticipation account switch recovery loaded: %s',
+                login_account.LOGIN_CONNECTION_RECOVERY_VERSION)
 
 
 class ScriptTask(GameUi):
+    recover_switch_connection = True
+
     def run(self):
         if self.config.config_name != 'oas_leveling':
             raise ScriptEnd('Guild task is restricted to oas_leveling')

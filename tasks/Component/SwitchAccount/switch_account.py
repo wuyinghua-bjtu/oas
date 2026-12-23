@@ -4,6 +4,7 @@ from module.config.local_values import local_text
 from module.config.config import Config
 from module.device.device import Device
 from tasks.Component.SwitchAccount.assets import SwitchAccountAssets
+from tasks.Component.SwitchAccount.connection_recovery import AccountSwitchConnectionError
 from tasks.Component.SwitchAccount.exit_game import ExitGame
 from tasks.Component.SwitchAccount.login_account import LoginAccount
 from tasks.Component.SwitchAccount.switch_account_config import AccountInfo
@@ -121,6 +122,9 @@ class SwitchAccount(LoginAccount, ExitGame, GameUi, SwitchAccountAssets):
                 self.device.stuck_record_clear()
             try:
                 login_ok = self.login(self.to_account_info)
+            except AccountSwitchConnectionError:
+                # The caller must restart the whole switch from a verified page.
+                raise
             except (GameStuckError, GameTooManyClickError) as error:
                 logger.warning('Login attempt failed: %s; re-run the account switch action', error)
                 login_ok = False
@@ -139,6 +143,8 @@ class SwitchAccount(LoginAccount, ExitGame, GameUi, SwitchAccountAssets):
         if skip_harvest:
             # Account enumeration must not collect gifts or run optional daily
             # actions before the support account's identity has been verified.
+            if self.recover_switch_connection:
+                login_handler.screenshot = self.screenshot
             login_handler._app_handle_login()
         else:
             login_handler.app_handle_login()
