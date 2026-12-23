@@ -31,6 +31,7 @@ for dependency in (skills, moon_map, l101, l102, l103, l104, l105, moon_sea):
     importlib.reload(dependency)
 MoonSea = moon_sea.MoonSea
 logger.info('SixRealms island recovery loaded: center-label-and-encounter-title')
+logger.info('SixRealms challenge routing loaded: boss-team-control-required')
 logger.info('SixRealms modules reloaded: skill priority and boss wait protection')
 
 
@@ -57,7 +58,7 @@ class ScriptTask(GameUi, SwitchSoul, MoonSea):
                 self.screenshot()
             resume_map = (self.on_moon_map() or self.appear(self.I_STORE_EXIT)
                           or self.on_trial_selection() or self.appear(self.I_MFIRST_SKILL)
-                          or self.appear(self.I_BOSS_FIRE) or self.appear(self.I_BOSS_SHARE)
+                          or self.boss_challenge_visible() is True or self.appear(self.I_BOSS_SHARE)
                           or self.appear(self.I_MSTART) or self.appear(self.I_MCONINUE))
             if not resume_map and self._config.switch_soul_config.enable:
                 self.ui_get_current_page()

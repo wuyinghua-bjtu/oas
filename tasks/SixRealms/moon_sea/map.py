@@ -20,6 +20,8 @@ def island_label(text):
         return '宁息'
     if normalized in ('嫩鏖战', '嫩塵战'):
         return '鏖战'
+    if normalized == '塵战之屿':
+        return '鏖战之屿'
     return normalized
 
 
@@ -42,7 +44,7 @@ class MoonSeaMap(MoonSeaSkills):
         @return: 岛屿的类型，剩余多少回合, (x，y, w, h)
         """
         self.screenshot()
-        if self.appear(self.I_BOSS_FIRE):
+        if self.boss_challenge_visible() is True:
             # 最后的boss
             return MoonSeaType.island106, 0, (0, 0, 0, 0)
         isl_type = MoonSeaType.island100

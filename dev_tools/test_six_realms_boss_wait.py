@@ -58,7 +58,8 @@ class BossWaitTests(unittest.TestCase):
 
     def test_boss_challenge_resume_finishes_existing_round(self):
         task = Mock()
-        task.appear.side_effect = [False, True]
+        task.boss_challenge_visible.return_value = True
+        task.settlement_visible.return_value = False
         task.in_active_battle.return_value = False
         task.boss_battle.return_value = True
         self.assertTrue(MoonSea._start(task))
@@ -76,7 +77,8 @@ class BossWaitTests(unittest.TestCase):
     def test_defeated_boss_challenge_is_reentered_before_counting(self):
         task = Mock()
         task._retry_needs_encounter = True
-        task.appear.side_effect = [False, True, True]
+        task.settlement_visible.side_effect = [False, True]
+        task.boss_challenge_visible.return_value = True
         with patch('tasks.SixRealms.moon_sea.moon_sea.time.monotonic', side_effect=[0, 1, 2, 3]):
             self.assertTrue(MoonSea._boss_battle(task))
         task.boss_team_lock.assert_called_once_with()

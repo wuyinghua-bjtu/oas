@@ -42,15 +42,20 @@ class MoonSeaSkills(BaseTask, SixRealmsAssets):
             return True
         if self.appear(self.I_M_STORE_ACTIVITY):
             return True
-        if self.appear(self.I_BOSS_FIRE):
+        if self.boss_challenge_visible() is True:
             return True
         if self._moon_map_title_visible():
             return True
         return False
 
+    def boss_challenge_visible(self):
+        # Ordinary island challenges can also match I_BOSS_FIRE.
+        return bool(self.appear(self.I_BOSS_FIRE) and (
+            self.appear(self.I_BOSS_TEAM_LOCK) or self.appear(self.I_BOSS_TEAM_UNLOCK)))
+
     def battle_lock_team(self):
-        self.ui_click(self.I_BATTLE_TEAM_UNLOCK, self.I_BATTLE_TEAM_LOCK)
-        return
+        if not self.ui_click(self.I_BATTLE_TEAM_UNLOCK, self.I_BATTLE_TEAM_LOCK, timeout=12):
+            raise GameStuckError('六道岛屿阵容锁未确认，保留进度')
 
     def island_battle(self):
         previous_guard = getattr(self, '_boss_wait_active', False)

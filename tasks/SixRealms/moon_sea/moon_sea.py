@@ -9,7 +9,7 @@ from module.logger import logger
 from cached_property import cached_property
 from datetime import datetime, timedelta
 
-from tasks.SixRealms.moon_sea.map import MoonSeaMap
+from tasks.SixRealms.moon_sea.map import MoonSeaMap, island_label
 from tasks.SixRealms.moon_sea.l101 import MoonSeaL101
 from tasks.SixRealms.moon_sea.l102 import MoonSeaL102
 from tasks.SixRealms.moon_sea.l103 import MoonSeaL103
@@ -348,7 +348,7 @@ class MoonSea(MoonSeaMap, MoonSeaL101, MoonSeaL102, MoonSeaL103, MoonSeaL104, Mo
         island_titles = ('战之屿', '战之岛', '星之屿', '星之岛', '混沌之屿',
                          '混沌之岛', '混池之屿', '混之屿', '神秘之屿', '神秘之岛',
                          '宁息之屿', '宁息之岛', '鏖战之屿', '鏖战之岛')
-        titles = {''.join(row.ocr_text.split()) for row in reader.detect_and_ocr(self.device.image)}
+        titles = {island_label(row.ocr_text) for row in reader.detect_and_ocr(self.device.image)}
         recognized = titles.intersection(island_titles)
         if len(recognized) != 1:
             return False
@@ -384,7 +384,7 @@ class MoonSea(MoonSeaMap, MoonSeaL101, MoonSeaL102, MoonSeaL103, MoonSeaL104, Mo
             if self.in_active_battle():
                 self.resume_active_battle()
                 continue
-            if self.appear(self.I_BOSS_FIRE):
+            if self.boss_challenge_visible() is True:
                 self.boss_team_lock()
                 return self.boss_battle()
             if self.cancel_leave_prompt():
@@ -479,13 +479,8 @@ class MoonSea(MoonSeaMap, MoonSeaL101, MoonSeaL102, MoonSeaL103, MoonSeaL104, Mo
                 raise GameStuckError('六道岛屿名称15秒内未确认，保留当前进度')
 
     def boss_team_lock(self):
-        while 1:
-            self.screenshot()
-            if self.appear(self.I_BOSS_TEAM_LOCK):
-                break
-            if self.appear_then_click(self.I_BOSS_TEAM_UNLOCK, interval=2):
-                logger.info('Click lock Boss Team')
-                continue
+        if not self.ui_click(self.I_BOSS_TEAM_UNLOCK, self.I_BOSS_TEAM_LOCK, interval=2, timeout=12):
+            raise GameStuckError('六道 Boss 阵容锁未确认，保留进度')
 
     def boss_battle(self) -> bool:
         self._boss_wait_active = True
@@ -507,7 +502,7 @@ class MoonSea(MoonSeaMap, MoonSeaL101, MoonSeaL102, MoonSeaL103, MoonSeaL104, Mo
             self.screenshot()
             if self.appear(self.I_BOSS_SHARE):
                 break
-            if getattr(self, '_retry_needs_encounter', False) and self.appear(self.I_BOSS_FIRE):
+            if getattr(self, '_retry_needs_encounter', False) and self.boss_challenge_visible() is True:
                 logger.info('Resume Boss challenge after defeat without abandoning Moon Sea')
                 self.boss_team_lock()
                 self.ui_click_until_disappear(self.I_BOSS_FIRE, interval=1)
