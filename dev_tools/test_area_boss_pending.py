@@ -119,6 +119,20 @@ class AreaBossPendingTests(unittest.TestCase):
         task.click.assert_called_once_with('portrait')
         task.wait_until_appear.assert_called_once_with('close', wait_time=3)
 
+    def test_bounty_navigation_history_only_removed_for_new_verified_titles(self):
+        task = Mock()
+        task._read_detail_name.side_effect = [
+            '塞纳河', '东非大裂谷', '南宫山', '南宫山', '趵突泉']
+        task._open_bounty_detail_for_result.return_value = True
+        task.supports_ultra_difficulty.return_value = True
+        ScriptTask._open_named_bounty(task, '趵突泉')
+        self.assertEqual(task._open_bounty_detail_for_result.call_count, 5)
+        self.assertEqual(
+            [call.args[0] for call in task.device.click_record_remove.call_args_list],
+            [task.I_AB_CLOSE_RED, task.I_FILTER] * 4)
+        task.supports_ultra_difficulty.assert_called_once_with()
+        task.device.click_record_clear.assert_not_called()
+
     def test_pending_bounty_is_written_before_challenge(self):
         marker = Mock()
         task = Mock()
@@ -126,6 +140,42 @@ class AreaBossPendingTests(unittest.TestCase):
             marker.write_text.call_args.args[0], f'{date.today()}:first_battle:原悬赏') or True
         ScriptTask.fight_open_detail_preserving_debuffs(task, pending_marker=marker, pending_bounty='原悬赏')
         task.start_fight.assert_called_once_with()
+
+    def test_start_fight_waits_for_verified_preparation_after_click(self):
+        task = self.entry_task([True, False, False], [False, True])
+        with patch('tasks.AreaBoss.script_task.time.monotonic', side_effect=[0, 1, 2, 3]), \
+                patch('tasks.AreaBoss.script_task.time.sleep'):
+            self.assertTrue(ScriptTask.start_fight(task))
+        task.appear_then_click.assert_called_once_with('challenge')
+        task.run_general_battle.assert_called_once_with('battle settings')
+
+    def test_start_fight_does_not_repeat_unchanged_challenge(self):
+        task = self.entry_task([True, True, True], [])
+        with patch('tasks.AreaBoss.script_task.time.monotonic', side_effect=[0, 1, 2, 3, 16]), \
+                patch('tasks.AreaBoss.script_task.time.sleep'):
+            with self.assertRaises(AreaBossResultUnknown):
+                ScriptTask.start_fight(task)
+        task.appear_then_click.assert_called_once_with('challenge')
+        task.run_general_battle.assert_not_called()
+        task.device.save_screenshot.assert_called_once()
+
+    def test_start_fight_does_not_click_on_an_unknown_page(self):
+        task = self.entry_task([False, False], [])
+        with patch('tasks.AreaBoss.script_task.time.monotonic', side_effect=[0, 1, 2, 16]), \
+                patch('tasks.AreaBoss.script_task.time.sleep'):
+            with self.assertRaises(AreaBossResultUnknown):
+                ScriptTask.start_fight(task)
+        task.appear_then_click.assert_not_called()
+        task.run_general_battle.assert_not_called()
+
+    @staticmethod
+    def entry_task(detail, preparation):
+        return SimpleNamespace(
+            screenshot=Mock(), appear=Mock(side_effect=detail), I_AB_CLOSE_RED='detail',
+            I_FIRE='challenge', appear_then_click=Mock(return_value=True),
+            is_in_prepare=Mock(side_effect=preparation), is_in_real_battle=Mock(return_value=False),
+            run_general_battle=Mock(return_value=True), device=SimpleNamespace(save_screenshot=Mock()),
+            config=SimpleNamespace(area_boss=SimpleNamespace(general_battle='battle settings')))
 
     def test_does_not_touch_unattributed_battle_or_settlement(self):
         task = Mock()

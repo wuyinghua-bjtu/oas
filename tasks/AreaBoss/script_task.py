@@ -15,7 +15,7 @@ from module.atom.ocr import RuleOcr
 from tasks.base_task import BaseTask
 from tasks.Component.GeneralBattle.general_battle import GeneralBattle
 from tasks.GameUi.game_ui import GameUi
-from tasks.GameUi.page import page_area_boss, page_shikigami_records, page_login, page_exploration
+from tasks.GameUi.page import page_area_boss, page_shikigami_records, page_login, page_exploration, page_main
 from tasks.Component.SwitchSoul.switch_soul import SwitchSoul
 from tasks.AreaBoss.assets import AreaBossAssets
 from tasks.AreaBoss.config_boss import AreaBossFloor
@@ -40,7 +40,7 @@ class AreaBossResultUnknown(GameStuckError):
 
 
 class ScriptTask(GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
-    RESULT_RECOVERY_VERSION = 'area-boss-rank-recovery-v2'
+    RESULT_RECOVERY_VERSION = 'area-boss-rank-recovery-v4'
     O_AB_GROUP_RANK = RuleOcr(roi=(890,415,95,85), area=(890,415,95,85),
                               mode='Single', method='Default', keyword='', name='ab_group_rank')
     # Keep both ends of the gesture inside the scrollable list.  The older
@@ -92,7 +92,8 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
             if self.ui_get_current_page() == page_login:
                 logger.warning('地域鬼王启动时处于登录界面，先恢复登录')
                 from tasks.Restart.login import LoginHandler
-                LoginHandler(config=self.config, device=self.device).app_handle_login()
+                LoginHandler(config=self.config, device=self.device).app_login_with_deadline(
+                    label='AreaBoss')
             soul = self.config.area_boss.switch_soul
             if soul.enable or soul.enable_switch_by_name:
                 self.ui_get_current_page()
@@ -243,6 +244,10 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
 
     def enter_area_boss(self):
         """Retry the known entrance while the exploration page is visible."""
+        self.screenshot()
+        if self.ui_page_appear(page_area_boss):
+            self.ui_current = page_area_boss
+            return True
         if not self.ui_goto(page_exploration):
             return False
         deadline = time.monotonic() + 35
@@ -296,14 +301,23 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
             time.sleep(0.5)
 
     def _read_detail_name(self):
-        names = []
-        for _ in range(2):
+        previous = ''
+        header = RuleOcr(roi=(0,0,750,180), area=(0,0,750,180),
+                         mode='Full', method='Default', keyword='', name='area_boss_detail_header')
+        for attempt in range(8):
             self.screenshot()
             results = self.O_AB_BOSS_NAME.detect_and_ocr(self.device.image)
-            names.append(''.join(result.ocr_text for result in results).strip())
-        if not names[0] or names[0] != names[1]:
-            raise GameStuckError('鬼王地区名称识别不稳定')
-        return names[0]
+            if not results:
+                results = [result for result in header.detect_and_ocr(self.device.image)
+                           if 110 <= result.box[:, 0].mean() <= 370
+                           and 30 <= result.box[:, 1].mean() <= 105]
+            name = ''.join(''.join(result.ocr_text.split()) for result in results)
+            if name and name == previous:
+                return name
+            previous = name
+            if attempt < 7:
+                time.sleep(0.5)
+        raise GameStuckError('鬼王地区名称识别不稳定')
 
     def _read_detail_challenge_count(self):
         readings = []
@@ -338,6 +352,7 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
                     self.C_AB_BOSS_REWARD_PHOTO_MINUS_1)),
         )
         candidates = {}
+        self._bounty_lock_reasons = []
         for bottom, positions in groups:
             self._position_reward_list(bottom=bottom)
             for position in positions:
@@ -355,7 +370,8 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
                 logger.info('已读取悬赏鬼王 %s，挑战人数 %s', name, count)
                 self.ui_click_until_disappear(self.I_AB_CLOSE_RED, interval=1)
         if not candidates:
-            raise NoEligibleBounty('没有确认支持极难度的悬赏鬼王')
+            reasons = '; '.join(dict.fromkeys(self._bounty_lock_reasons))
+            raise NoEligibleBounty('没有确认支持极难度的悬赏鬼王' + (f'；{reasons}' if reasons else ''))
         expected, count = max(candidates.items(), key=lambda item: item[1])
         self._open_named_bounty(expected, require_challenge=True)
         logger.info('已确认已读取悬赏中人数最多的目标：%s，%s 人', expected, count)
@@ -368,6 +384,7 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
             (True, (self.C_AB_BOSS_REWARD_PHOTO_MINUS_3, self.C_AB_BOSS_REWARD_PHOTO_MINUS_2,
                     self.C_AB_BOSS_REWARD_PHOTO_MINUS_1)),
         )
+        visited = set()
         for bottom, positions in groups:
             self._position_reward_list(bottom=bottom)
             for position in positions:
@@ -383,12 +400,20 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
                 except GameStuckError:
                     self.ui_click_until_disappear(self.I_AB_CLOSE_RED, interval=1)
                     continue
+                if name not in visited:
+                    visited.add(name)
+                    # The title was verified on consecutive frames. Remove only
+                    # the two navigation actions that successfully moved the scan.
+                    self.device.click_record_remove(self.I_AB_CLOSE_RED)
+                    self.device.click_record_remove(self.I_FILTER)
+                    logger.info('悬赏核对已读到 %s，目标 %s', name, expected)
                 if name == expected and self.supports_ultra_difficulty():
                     return
                 self.ui_click_until_disappear(self.I_AB_CLOSE_RED, interval=1)
         if require_challenge:
             raise GameStuckError(f'无法重新找到已读取人数最多的悬赏鬼王：{expected}')
-        raise AreaBossResultUnknown(f'悬赏列表中未能重新打开原鬼王：{expected}')
+        names = '、'.join(sorted(visited)) or '无'
+        raise AreaBossResultUnknown(f'悬赏列表中未能重新打开原鬼王：{expected}（已确认：{names}）')
 
     def _open_bounty_detail_for_result(self, position):
         self.screenshot()
@@ -556,17 +581,31 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
 
     def go_back(self) -> None:
         """
-        返回, 要求这个时候是出现在地域鬼王的主界面
+        从鬼王详情、筛选面板或地图返回庭院。
         :return:
         """
-        # 点击返回
         logger.info("Script back home")
-        while 1:
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
             self.screenshot()
-            if self.appear_then_click(self.I_UI_BACK_YELLOW, threshold=0.6, interval=2):
+            if self.ui_page_appear(page_main):
+                self.ui_current = page_main
+                return
+            if self.appear(self.I_AB_CLOSE_RED):
+                self.appear_then_click(self.I_AB_CLOSE_RED, interval=2)
                 continue
-            if self.appear(self.I_CHECK_MAIN, threshold=0.6):
-                break
+            if self.ui_page_appear(page_area_boss):
+                self.ui_current = page_area_boss
+                if self.ui_goto(page_main, timeout=25):
+                    return
+                raise GameStuckError('地域鬼王返回庭院失败')
+            if self.ui_page_appear(page_exploration):
+                self.ui_current = page_exploration
+                if self.ui_goto(page_main, timeout=25):
+                    return
+                raise GameStuckError('探索返回庭院失败')
+            time.sleep(0.3)
+        raise GameStuckError('地域鬼王退出时未确认可安全返回的页面')
 
     def boss(self, battle: RuleImage, collect: bool = False):
 
@@ -651,14 +690,20 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
         return result
 
     def start_fight(self) -> bool:
-        while 1:
+        deadline = time.monotonic() + 15
+        challenge_sent = False
+        while time.monotonic() < deadline:
             self.screenshot()
-            if self.appear_then_click(self.I_FIRE, interval=1):
-                continue
-            if not self.appear(self.I_AB_CLOSE_RED):  # 如果这个红色的关闭不见了才可以进行继续
-                break
-
-        return self.run_general_battle(self.config.area_boss.general_battle)
+            on_detail = self.appear(self.I_AB_CLOSE_RED)
+            if challenge_sent and not on_detail:
+                if self.is_in_prepare(False) or self.is_in_real_battle(False):
+                    return self.run_general_battle(self.config.area_boss.general_battle)
+            elif on_detail and not challenge_sent:
+                challenge_sent = self.appear_then_click(self.I_FIRE)
+            time.sleep(0.3)
+        self.device.save_screenshot(genre='area_boss_entry_unconfirmed', interval=60)
+        raise AreaBossResultUnknown('挑战后未确认进入战斗，已停止点击并保留进度' if challenge_sent
+                                    else '未确认可点击的挑战入口，已保留进度')
 
     def setup_ultra(self, floor: AreaBossFloor = AreaBossFloor.ONE) -> bool:
         # 确定进入鬼王界面
@@ -880,6 +925,20 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
         bossName = re.sub(r"[\'\[\]]", "", str([result.ocr_text for result in ocrName]))
         return bossName
 
+    @staticmethod
+    def parse_reputation_lock(text):
+        normalized = re.sub(r'\s+', '', text)
+        match = re.search(r'声望达到(\d+)开启挑战.*当前声望(\d+)', normalized)
+        if match and int(match.group(1)) > int(match.group(2)):
+            return int(match.group(1)), int(match.group(2))
+        return None
+
+    def read_reputation_lock(self):
+        rule = RuleOcr(roi=(250,200,850,300), area=(250,200,850,300),
+                       mode='Full', method='Default', keyword='', name='area_reputation_lock')
+        text = ''.join(result.ocr_text for result in rule.detect_and_ocr(self.device.image))
+        return self.parse_reputation_lock(text)
+
     def open_boss_detail(self, battle: RuleImage, try_num: int = 3) -> bool:
         """
             打开鬼王详情界面
@@ -902,6 +961,15 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
             if try_count >= try_num:
                 logger.warning(f"Cannot boss_detail, try {try_count} times")
                 return False
+            if try_count:
+                lock = self.read_reputation_lock()
+                if lock:
+                    required, current = lock
+                    reason = f'当前声望{current}，该入口需要{required}'
+                    logger.warning('悬赏入口声望不足，停止重复点击：%s', reason)
+                    if hasattr(self, '_bounty_lock_reasons'):
+                        self._bounty_lock_reasons.append(reason)
+                    return False
             if self.click(battle, interval=3):
                 try_count += 1
                 continue
@@ -917,10 +985,17 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
     def open_filter(self):
         """打开筛选界面"""
         logger.info("openFilter")
-        self.screenshot()
-        if self.appear(self.I_AB_CLOSE_RED):
-            self.ui_click_until_disappear(self.I_AB_CLOSE_RED, interval=1)
-        self.ui_click(self.I_FILTER, self.I_AB_FILTER_OPENED, interval=3)
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            self.screenshot()
+            if self.appear(self.I_AB_CLOSE_RED):
+                self.appear_then_click(self.I_AB_CLOSE_RED, interval=1)
+            elif self.appear(self.I_AB_FILTER_OPENED):
+                return
+            elif self.appear(self.I_FILTER):
+                self.appear_then_click(self.I_FILTER, interval=3)
+            time.sleep(0.3)
+        raise GameStuckError('地域鬼王筛选面板未确认打开')
 
     def switch_to_collect(self):
         while 1:
