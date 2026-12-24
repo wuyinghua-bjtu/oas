@@ -100,11 +100,22 @@ class AreaBossPendingTests(unittest.TestCase):
             self.assertIsNone(ScriptTask._read_confirmed_group_rank(task))
         task.O_AB_GROUP_RANK.ocr_single.assert_not_called()
 
-    def test_bounty_detail_can_be_opened_without_challenge_button(self):
+    def test_bounty_detail_waits_despite_no_interval_click_returning_false(self):
         task = SimpleNamespace(screenshot=Mock(), I_AB_FILTER_TITLE_REWARD='bounties',
                                I_AB_CLOSE_RED='close', appear=Mock(return_value=True),
-                               click=Mock(return_value=True), wait_until_appear=Mock(return_value=True))
+                               click=Mock(return_value=False), wait_until_appear=Mock(return_value=True))
         self.assertTrue(ScriptTask._open_bounty_detail_for_result(task, 'portrait'))
+        task.click.assert_called_once_with('portrait')
+        task.wait_until_appear.assert_called_once_with('close', wait_time=3)
+
+    def test_bounty_detail_requires_confirmed_list_and_confirmed_transition(self):
+        task = SimpleNamespace(screenshot=Mock(), I_AB_FILTER_TITLE_REWARD='bounties',
+                               I_AB_CLOSE_RED='close', appear=Mock(side_effect=[False, True]),
+                               click=Mock(return_value=False), wait_until_appear=Mock(return_value=False))
+        self.assertFalse(ScriptTask._open_bounty_detail_for_result(task, 'portrait'))
+        task.click.assert_not_called()
+        task.wait_until_appear.assert_not_called()
+        self.assertFalse(ScriptTask._open_bounty_detail_for_result(task, 'portrait'))
         task.click.assert_called_once_with('portrait')
         task.wait_until_appear.assert_called_once_with('close', wait_time=3)
 

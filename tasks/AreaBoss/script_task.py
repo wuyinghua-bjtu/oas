@@ -40,7 +40,7 @@ class AreaBossResultUnknown(GameStuckError):
 
 
 class ScriptTask(GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
-    RESULT_RECOVERY_VERSION = 'area-boss-rank-recovery-v1'
+    RESULT_RECOVERY_VERSION = 'area-boss-rank-recovery-v2'
     O_AB_GROUP_RANK = RuleOcr(roi=(890,415,95,85), area=(890,415,95,85),
                               mode='Single', method='Default', keyword='', name='ab_group_rank')
     # Keep both ends of the gesture inside the scrollable list.  The older
@@ -394,8 +394,9 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
         self.screenshot()
         if not self.appear(self.I_AB_FILTER_TITLE_REWARD):
             return False
-        if not self.click(position):
-            return False
+        # A click without an interval sends input but returns False. Use the
+        # subsequent detail frame to confirm that the portrait actually opened.
+        self.click(position)
         return self.wait_until_appear(self.I_AB_CLOSE_RED, wait_time=3)
 
     def open_favorite_species(self, expected):
