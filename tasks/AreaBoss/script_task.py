@@ -8,7 +8,7 @@ import numpy as np
 import random
 import re
 import json
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from module.atom.click import RuleClick
 from module.atom.ocr import RuleOcr
@@ -27,6 +27,32 @@ from module.base.timer import Timer
 from typing import List
 
 
+_AREA_BOSS_TIMEZONE = timezone(timedelta(hours=8))
+_AREA_BOSS_RESET_OFFSET = timedelta(hours=6)
+
+
+def _area_boss_game_day(moment):
+    return (moment.astimezone(_AREA_BOSS_TIMEZONE) - _AREA_BOSS_RESET_OFFSET).date()
+
+
+def _read_daily_progress(marker, day):
+    if not marker.exists():
+        return ''
+    raw = marker.read_text(encoding='utf-8').strip()
+    timestamp = marker.stat().st_mtime
+    written_at = datetime.fromtimestamp(timestamp, _AREA_BOSS_TIMEZONE)
+    if _area_boss_game_day(written_at) != day:
+        logger.info('地域鬼王断点已跨过北京时间 06:00 刷新，按本轮悬赏重新扫描')
+        return ''
+    marker_date, separator, progress = raw.partition(':')
+    # Older markers used the machine's calendar date. Only migrate them if
+    # their write time belongs to this same game day.
+    legacy_date = datetime.fromtimestamp(timestamp).date().isoformat()
+    if separator and marker_date in (day.isoformat(), legacy_date):
+        return f'{day}:{progress}'
+    return ''
+
+
 class AreaBossDefeated(GameStuckError):
     """The game explicitly reported a battle defeat."""
 
@@ -40,7 +66,7 @@ class AreaBossResultUnknown(GameStuckError):
 
 
 class ScriptTask(GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
-    RESULT_RECOVERY_VERSION = 'area-boss-rank-recovery-v4'
+    RESULT_RECOVERY_VERSION = 'area-boss-rank-recovery-v6'
     O_AB_GROUP_RANK = RuleOcr(roi=(890,415,95,85), area=(890,415,95,85),
                               mode='Single', method='Default', keyword='', name='ab_group_rank')
     # Keep both ends of the gesture inside the scrollable list.  The older
@@ -61,9 +87,9 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
         """One maximum-popularity bounty and one specifically identified favorite."""
         stage = '准备地域鬼王'
         marker = Path('config') / f'.area_boss_{self.config.config_name}_daily_progress'
-        day = datetime.now().date()
+        day = _area_boss_game_day(datetime.now(_AREA_BOSS_TIMEZONE))
         try:
-            raw = marker.read_text(encoding='utf-8').strip() if marker.exists() else ''
+            raw = _read_daily_progress(marker, day)
             parts = raw.split(':', 2)
             progress = ':'.join(parts[:2])
             favorite_done = progress in (f'{day}:favorite_complete', f'{day}:bounty_after_favorite')
@@ -81,7 +107,7 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
                     raise GameStuckError('恢复收藏挑战时无法进入地域鬼王')
                 stage = '挑战收藏中的鲤鱼精'
                 self.open_favorite_species(self.config.area_boss.boss.favorite_species)
-                self.fight_open_detail_preserving_debuffs()
+                self.fight_open_detail_preserving_debuffs(activity_day=day)
                 progress = f'{day}:both_complete'
                 marker.write_text(progress, encoding='utf-8')
             if progress == f'{day}:both_complete':
@@ -114,7 +140,7 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
                 if not favorite_done:
                     stage = '挑战收藏中的鲤鱼精'
                     self.open_favorite_species(self.config.area_boss.boss.favorite_species)
-                    self.fight_open_detail_preserving_debuffs()
+                    self.fight_open_detail_preserving_debuffs(activity_day=day)
                     marker.write_text(f'{day}:favorite_complete', encoding='utf-8')
                 logger.warning('%s；收藏已完成，下次仅重试悬赏', error)
                 self.go_back()
@@ -124,7 +150,8 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
             try:
                 pending_state = 'bounty_after_favorite' if favorite_done else 'first_battle'
                 self.fight_open_detail_preserving_debuffs(
-                    pending_marker=marker, pending_state=pending_state, pending_bounty=bounty_name)
+                    pending_marker=marker, pending_state=pending_state, pending_bounty=bounty_name,
+                    activity_day=day)
             except AreaBossDefeated:
                 # A confirmed defeat is safe to retry; an interrupted or
                 # unrecognized fight must keep its pending marker.
@@ -134,7 +161,7 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
                 marker.write_text(f'{day}:first_complete', encoding='utf-8')
                 stage = '挑战收藏中的鲤鱼精'
                 self.open_favorite_species(self.config.area_boss.boss.favorite_species)
-                self.fight_open_detail_preserving_debuffs()
+                self.fight_open_detail_preserving_debuffs(activity_day=day)
             marker.write_text(f'{day}:both_complete', encoding='utf-8')
             self._finish_daily_area_boss(marker)
         except GameSessionExpiredError:
@@ -150,25 +177,28 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
     def _legacy_pending_bounty(self, marker, day):
         """Bind a name-less marker to the same worker's preflight immediately before it."""
         stamp = datetime.fromtimestamp(marker.stat().st_mtime)
-        if stamp.date() != day:
+        if _area_boss_game_day(stamp) != day:
             return None
-        log = Path('log') / f'{day}_{self.config.config_name}.txt'
         pattern = re.compile(r'已确认已读取悬赏中人数最多的目标：([^，]+)，[0-9]+ 人')
         names = set()
-        try:
-            with log.open(encoding='utf-8', errors='replace') as rows:
-                for row in rows:
-                    match = pattern.search(row)
-                    if not match:
-                        continue
-                    try:
-                        offset = (stamp - datetime.fromisoformat(row[:23])).total_seconds()
-                    except ValueError:
-                        continue
-                    if 0 <= offset <= 45:
-                        names.add(match[1].strip())
-        except FileNotFoundError:
-            return None
+        log_dates = {stamp.date(), (stamp - timedelta(seconds=45)).date()}
+        for log_date in log_dates:
+            log = Path('log') / f'{log_date}_{self.config.config_name}.txt'
+            try:
+                with log.open(encoding='utf-8', errors='replace') as rows:
+                    for row in rows:
+                        match = pattern.search(row)
+                        if not match:
+                            continue
+                        try:
+                            logged_at = datetime.fromisoformat(row[:23])
+                        except ValueError:
+                            continue
+                        offset = (stamp - logged_at).total_seconds()
+                        if 0 <= offset <= 45 and _area_boss_game_day(logged_at) == day:
+                            names.add(match[1].strip())
+            except FileNotFoundError:
+                continue
         return next(iter(names)) if len(names) == 1 else None
 
     def _verify_pending_bounty(self, expected):
@@ -354,9 +384,9 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
         candidates = {}
         self._bounty_lock_reasons = []
         for bottom, positions in groups:
-            self._position_reward_list(bottom=bottom)
             for position in positions:
-                self.open_filter()
+                # Reopening the filter after a detail can reset the scroll offset.
+                self._position_reward_list(bottom=bottom)
                 if not self.open_boss_detail(position, 3):
                     logger.warning('悬赏位置 %s 无法打开，无法读取该位置的人数', position.name)
                     continue
@@ -386,9 +416,8 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
         )
         visited = set()
         for bottom, positions in groups:
-            self._position_reward_list(bottom=bottom)
             for position in positions:
-                self.open_filter()
+                self._position_reward_list(bottom=bottom)
                 if require_challenge:
                     opened = self.open_boss_detail(position, 3)
                 else:
@@ -491,13 +520,16 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
         logger.info(f'已确认极十星，保留 {sum(before)} 项减益')
 
     def fight_open_detail_preserving_debuffs(self, pending_marker=None, pending_state='first_battle',
-                                             pending_bounty=None):
+                                             pending_bounty=None, activity_day=None):
         self.ensure_ten_stars_preserving_debuffs()
+        current_day = _area_boss_game_day(datetime.now(_AREA_BOSS_TIMEZONE))
+        if activity_day is not None and activity_day != current_day:
+            raise AreaBossResultUnknown('地域鬼王已于 06:00 刷新，本次不挑战，重试时重新扫描')
         if pending_marker is not None:
             if not pending_bounty or ':' in pending_bounty:
                 raise GameStuckError('未确认悬赏鬼王名称，未发起挑战')
             pending_marker.write_text(
-                f'{datetime.now().date()}:{pending_state}:{pending_bounty}', encoding='utf-8')
+                f'{current_day}:{pending_state}:{pending_bounty}', encoding='utf-8')
         if not self.start_fight():
             raise AreaBossDefeated('地域鬼王挑战失败')
         if not self.wait_until_appear(self.I_AB_CLOSE_RED, wait_time=25):

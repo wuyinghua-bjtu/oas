@@ -5,7 +5,8 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from module.exception import GameSessionExpiredError, GameStuckError
-from tasks.AreaBoss.script_task import NoEligibleBounty, ScriptTask
+from tasks.AreaBoss.script_task import (NoEligibleBounty, ScriptTask, _AREA_BOSS_TIMEZONE,
+                                        _area_boss_game_day)
 from tasks.GameUi.page import page_area_boss, page_main
 
 
@@ -111,45 +112,59 @@ class AreaBossRecoveryTests(unittest.TestCase):
 
     def test_missing_bounty_completes_favorite_once_and_retries_bounty(self):
         task = Mock()
+        now = datetime.now(_AREA_BOSS_TIMEZONE)
+        day = _area_boss_game_day(now)
         task.config.area_boss.switch_soul = SimpleNamespace(enable=False, enable_switch_by_name=False)
         task.open_maximum_bounty.side_effect = NoEligibleBounty('no eligible bounty')
-        with patch('tasks.AreaBoss.script_task.Path') as path:
+        with patch('tasks.AreaBoss.script_task.Path') as path, \
+                patch('tasks.AreaBoss.script_task.datetime', wraps=datetime) as clock:
+            clock.now.return_value = now
             marker = path.return_value.__truediv__.return_value
             marker.exists.return_value = True
-            marker.read_text.side_effect = ['', f'{datetime.now().date()}:favorite_complete']
+            marker.stat.return_value.st_mtime = now.timestamp()
+            marker.read_text.side_effect = ['', f'{day}:favorite_complete']
             ScriptTask.run_daily_two_bosses(task)
             ScriptTask.run_daily_two_bosses(task)
         task.open_favorite_species.assert_called_once()
         task.fight_open_detail_preserving_debuffs.assert_called_once()
-        marker.write_text.assert_called_once_with(f'{datetime.now().date()}:favorite_complete', encoding='utf-8')
+        marker.write_text.assert_called_once_with(f'{day}:favorite_complete', encoding='utf-8')
         self.assertEqual(task.schedule_daily_area_boss.call_count, 2)
         task.schedule_daily_area_boss.assert_called_with(False)
 
     def test_completed_bounty_resumes_favorite_after_navigation(self):
         task = Mock()
+        now = datetime.now(_AREA_BOSS_TIMEZONE)
+        day = _area_boss_game_day(now)
         events = []
         task.ui_get_current_page.side_effect = lambda **kwargs: events.append('current')
         task.enter_area_boss.side_effect = lambda: events.append('enter') or True
         task.open_favorite_species.side_effect = lambda expected: events.append('favorite')
-        with patch('tasks.AreaBoss.script_task.Path') as path:
+        with patch('tasks.AreaBoss.script_task.Path') as path, \
+                patch('tasks.AreaBoss.script_task.datetime', wraps=datetime) as clock:
+            clock.now.return_value = now
             marker = path.return_value.__truediv__.return_value
             marker.exists.return_value = True
-            marker.read_text.return_value = f'{datetime.now().date()}:first_complete'
+            marker.stat.return_value.st_mtime = now.timestamp()
+            marker.read_text.return_value = f'{day}:first_complete'
             ScriptTask.run_daily_two_bosses(task)
         self.assertEqual(events, ['current', 'enter', 'favorite'])
         task.ui_get_current_page.assert_called_once_with(skip_first_screenshot=False)
         task.open_maximum_bounty.assert_not_called()
         task.fight_open_detail_preserving_debuffs.assert_called_once()
-        marker.write_text.assert_called_once_with(f'{datetime.now().date()}:both_complete', encoding='utf-8')
+        marker.write_text.assert_called_once_with(f'{day}:both_complete', encoding='utf-8')
         task._finish_daily_area_boss.assert_called_once_with(marker)
 
     def test_completed_bounty_failed_navigation_preserves_checkpoint(self):
         task = Mock()
         task.enter_area_boss.return_value = False
-        with patch('tasks.AreaBoss.script_task.Path') as path:
+        now = datetime.now(_AREA_BOSS_TIMEZONE)
+        with patch('tasks.AreaBoss.script_task.Path') as path, \
+                patch('tasks.AreaBoss.script_task.datetime', wraps=datetime) as clock:
+            clock.now.return_value = now
             marker = path.return_value.__truediv__.return_value
             marker.exists.return_value = True
-            marker.read_text.return_value = f'{datetime.now().date()}:first_complete'
+            marker.stat.return_value.st_mtime = now.timestamp()
+            marker.read_text.return_value = f'{_area_boss_game_day(now)}:first_complete'
             ScriptTask.run_daily_two_bosses(task)
         task.open_favorite_species.assert_not_called()
         task.fight_open_detail_preserving_debuffs.assert_not_called()
