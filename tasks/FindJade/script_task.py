@@ -23,6 +23,16 @@ def recovery_requires_rescan(account_scanned, sender_pending):
     return not account_scanned or bool(sender_pending)
 
 
+def sender_defeat_deferred(event):
+    """Only recorded defeats are ineligible for another automated attempt."""
+    return event.get('sender_deferred') and event.get('sender_deferred_reason') in (
+        '协作探索战斗失败，已停止避免重复消耗体力',
+        '协作秘闻战斗失败，保留断点，禁止重复挑战',
+        'Sender fragment battle did not succeed',
+        'Sender soul battle did not succeed',
+    )
+
+
 class PendingSdkSelection(Exception):
     """The saved row was not confirmed. Keep this account pending, without relaunching."""
 
@@ -328,11 +338,21 @@ class ScriptTask(GameUi, FindJadeAssets):
         else:
             logger.info('Cooperation scan finished: %s complete, %s deferred, %s total; real-world quests saved without invitations',
                         len(scanned_accounts - deferred_accounts), len(deferred_accounts), len(accounts))
+        pending_senders = {index: events for index, account in enumerate(accounts, 1)
+                           if (events := self.cooperation_report.sender_pending(account))}
+        manual_defeat_only = (not had_errors and bool(pending_senders)
+                              and pending_senders.keys() == deferred_accounts
+                              and all(sender_defeat_deferred(event)
+                                      for events in pending_senders.values() for event in events))
+        if manual_defeat_only:
+            logger.info('FindJade: only protected defeats remain; advance to next cycle without retry '
+                        '(sender-defeat-schedule-v1)')
         self.report_status = ('部分失败，已安排重试' if had_errors else
+                              '扫描结束，战败协作保留待人工处理；已安排下个周期' if manual_defeat_only else
                               '扫描结束，有协作待人工处理' if deferred_accounts else '本轮完成')
-        self.next_run("FindJade", success=not had_errors)
-        self.report_completed = (not had_errors and not deferred_accounts
-                                 and not any(self.cooperation_report.sender_pending(account) for account in accounts))
+        cycle_complete = not had_errors and not deferred_accounts and not pending_senders
+        self.next_run("FindJade", success=cycle_complete or manual_defeat_only)
+        self.report_completed = cycle_complete
         raise TaskEnd("FindJade")
 
     def switch_support_account(self, account, *, sdk_login_roster=None):
