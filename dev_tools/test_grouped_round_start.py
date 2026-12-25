@@ -20,7 +20,14 @@ class GroupedRoundStartTests(unittest.TestCase):
         self.leader.is_in_room.return_value = True
         self.leader.is_in_real_battle.return_value = False
         self.leader.battle_result_visible.return_value = False
-        self.players = [self.leader, Mock(), Mock()]
+        self.members = [Mock(expected_name='member1'), Mock(expected_name='member2')]
+        for member in self.members:
+            member.is_in_room.side_effect = [True, False]
+            member.appear.return_value = False
+            member.is_in_real_battle.return_value = True
+            member.battle_result_visible.return_value = False
+        self.leader.expected_name = 'leader'
+        self.players = [self.leader, *self.members]
         self.entry = {'completed': 4, 'target': 15, 'rounds': []}
         self.saved = []
         self.save = Mock(side_effect=lambda: self.saved.append(deepcopy(self.entry)))
@@ -61,6 +68,9 @@ class GroupedRoundStartTests(unittest.TestCase):
             with self.subTest(in_room=in_room):
                 self.entry = {'completed': 4, 'target': 15, 'rounds': []}
                 self.leader.device.adb_shell.reset_mock()
+                for member in self.members:
+                    member.is_in_room.side_effect = None
+                    member.is_in_room.return_value = True
                 self.leader.is_in_room.side_effect = [True, in_room, in_room]
                 with patch('tasks.GroupedAwakening.round_start.time.monotonic',
                            side_effect=[0, 1, 2, 3]):
@@ -77,6 +87,9 @@ class GroupedRoundStartTests(unittest.TestCase):
         self.leader.appear.return_value = False
         with self.assertRaisesRegex(GameStuckError, '挑战按钮'):
             self.start_round()
+        for member in self.members:
+            member.is_in_room.side_effect = None
+            member.is_in_room.return_value = True
         self.leader.appear.side_effect = lambda asset, **_: asset is self.leader.I_ADD_2
         with self.assertRaisesRegex(GameStuckError, '人数'):
             self.start_round()
@@ -94,6 +107,42 @@ class GroupedRoundStartTests(unittest.TestCase):
         with self.assertRaises(BattleRecoveryUnsafe):
             self.start_round()
         self.assertEqual(self.entry['battle_phase'], 'starting')
+        self.leader.device.adb_shell.assert_called_once()
+
+    def test_missing_member_before_submission_prevents_tap(self):
+        self.members[0].is_in_room.side_effect = [False]
+        with self.assertRaisesRegex(GameStuckError, r'未提交挑战.*member1'):
+            self.start_round()
+        self.leader.device.adb_shell.assert_not_called()
+        self.save.assert_not_called()
+        self.assertNotIn('active_round', self.entry)
+
+    def test_leader_and_one_member_enter_but_missing_member_prevents_progress(self):
+        self.leader.is_in_room.side_effect = [True, False]
+        self.leader.is_in_real_battle.return_value = True
+        self.members[1].is_in_room.side_effect = [True, False, False]
+        self.members[1].is_in_real_battle.return_value = False
+        with patch('tasks.GroupedAwakening.round_start.time.monotonic', side_effect=[0, 1, 2, 3]):
+            with self.assertRaisesRegex(BattleRecoveryUnsafe, r'未确认进入本场.*member2'):
+                self.start_round(timeout=3)
+        self.assertTrue(self.entry['battle_in_progress'])
+        self.assertEqual(self.entry['battle_phase'], 'fighting')
+        self.assertEqual(self.entry['completed'], 4)
+        self.assertNotIn('pending_round', self.entry)
+        with self.assertRaises(BattleRecoveryUnsafe):
+            self.start_round()
+        self.leader.device.adb_shell.assert_called_once()
+
+    def test_waits_for_last_member_to_show_preparation(self):
+        self.leader.is_in_room.side_effect = [True, False]
+        self.leader.is_in_real_battle.return_value = True
+        late = self.members[1]
+        late.is_in_room.side_effect = [True, False, False]
+        late.is_in_real_battle.return_value = False
+        late.appear.side_effect = [False, False, True]
+        self.start_round()
+        self.assertEqual(late.screenshot.call_count, 3)
+        self.assertEqual(self.leader.screenshot.call_count, 2)
         self.leader.device.adb_shell.assert_called_once()
 
     def test_accounting_requires_every_participant_and_credits_once(self):

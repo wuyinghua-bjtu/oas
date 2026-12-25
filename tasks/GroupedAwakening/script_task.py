@@ -546,7 +546,7 @@ class ScriptTask(TeamTask):
                             participant.screenshot()
                             observed.append(reader.ocr(participant.device.image).strip().replace(' ',''))
                         if observed != [name,name]:
-                            raise GameStuckError('中断后无法只读核实当前角色，保留战斗记录：' + name)
+                            raise BattleRecoveryUnsafe('中断后无法只读核实当前角色及其战斗结果，保留战斗记录：' + name)
                         continue
                     # A user may pause while an account switch is showing the
                     # login page or the server-selection overlay. Close only a
