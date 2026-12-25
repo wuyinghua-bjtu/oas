@@ -42,7 +42,11 @@ if __name__ == 'script_task':
 from tasks.GroupedAwakening.device_readiness import (
     GroupDeviceNotReady, READINESS_VERSION, bind_game_display, ensure_group_game,
     verify_round_checkpoint, verify_team_devices)
-from tasks.GroupedAwakening.session_guard import install_login_expiry_guard
+from tasks.GroupedAwakening import session_guard as _group_session_guard_module
+if __name__ == 'script_task':
+    importlib.reload(_group_session_guard_module)
+from tasks.GroupedAwakening.session_guard import (
+    SESSION_RECOVERY_VERSION, install_login_expiry_guard, wait_after_session_loss)
 from tasks.GroupedAwakening import ledger as _ledger_module
 if __name__ == 'script_task':
     importlib.reload(_ledger_module)
@@ -305,6 +309,7 @@ class ScriptTask(TeamTask):
         if self.config.config_name != 'oas_leveling':
             raise ScriptEnd('分组觉醒仅支持 oas_leveling')
         logger.info('GroupedAwakening device checks loaded: %s', READINESS_VERSION)
+        logger.info('GroupedAwakening session recovery loaded: %s', SESSION_RECOVERY_VERSION)
         logger.info('GroupedAwakening round checks loaded: %s', ROUND_VERSION)
         logger.info('GroupedAwakening account checks loaded: group-sdk-roster-v1')
         directory = Path('log/GroupedAwakening/oas_leveling')
@@ -557,22 +562,13 @@ class ScriptTask(TeamTask):
                     # Start the bound game, never the emulator, before reading
                     # a courtyard identity or trying to leave a team room.
                     start_missing_group_game(participant.device)
+                    expired_session = False
                     try:
                         participant.screenshot()
                     except GameSessionExpiredError:
-                        # The dialog was confirmed by Participant.screenshot.
-                        # Recover only during pre-battle account setup, then
-                        # switch to the assigned account and verify it below.
-                        from tasks.Restart.login import LoginHandler
-                        logger.warning('%s had a stale session; relogin before assigning %s', WINDOWS[index], name)
-                        participant.step(stage + '恢复登录', 300)
-                        try:
-                            LoginHandler(config=participant.config, device=participant.device)._app_handle_login()
-                        except GameBlackScreenError:
-                            restart_black_screen_game(participant.device)
-                            LoginHandler(config=participant.config, device=participant.device)._app_handle_login()
-                        participant.step(stage, 300)
-                        participant.screenshot()
+                        wait_after_session_loss(participant)
+                        expired_session = True
+                        logger.info('%s 已回到登录页，切换至指定角色 %s', SESSION_RECOVERY_VERSION, name)
                     # An interrupted switch may leave the SDK user center
                     # over the login screen. Close only this known overlay
                     # before attempting courtyard/name navigation.
@@ -589,7 +585,7 @@ class ScriptTask(TeamTask):
                         time.sleep(1)
                         participant.screenshot()
                     try:
-                        current = None if (in_server_selection or participant.appear(participant.I_CHECK_LOGIN_FORM)) else participant.nickname()
+                        current = None if (expired_session or in_server_selection or participant.appear(participant.I_CHECK_LOGIN_FORM)) else participant.nickname()
                     except GameNotRunningError:
                         # The game can be on its login page after the window
                         # was brought back from the Android launcher.
@@ -640,15 +636,13 @@ class ScriptTask(TeamTask):
                                 if verification_pass:
                                     raise GameStuckError('组队前登录再次失效，停止重试：' + name)
                                 logger.warning('组队前 %s 登录失效，恢复该窗口并重新核对全队', name)
-                                from tasks.Restart.login import LoginHandler
                                 participant.step('恢复登录 ' + name, 300)
-                                LoginHandler(config=participant.config, device=participant.device)._app_handle_login()
+                                wait_after_session_loss(participant)
+                                if not switch_assigned_account(participant, accounts[name]):
+                                    raise GameStuckError('恢复登录后切号失败：' + name)
                                 participant.step('恢复后核对 ' + name, 120)
                                 if participant.nickname() != name:
-                                    if not switch_assigned_account(participant, accounts[name]):
-                                        raise GameStuckError('恢复登录后切号失败：' + name)
-                                    if participant.nickname() != name:
-                                        raise GameStuckError('恢复登录后角色不符：' + name)
+                                    raise GameStuckError('恢复登录后角色不符：' + name)
                                 retry_verification = True
                                 break
                             if not SwitchAccount.names_match(name, observed):

@@ -2,7 +2,41 @@
 import time
 
 from module.atom.ocr import RuleOcr
-from module.exception import RequestHumanTakeover
+from module.exception import GameStuckError, RequestHumanTakeover
+from tasks.GameUi.login_page import current_login_page_visible
+
+
+SESSION_RECOVERY_VERSION = 'group-session-recovery-v1'
+
+
+def wait_after_session_loss(participant, *, timeout=25):
+    """Wait for the already acknowledged disconnect to reach the login page."""
+    deadline = time.monotonic() + timeout
+    confirmed = 0
+    while time.monotonic() < deadline:
+        try:
+            # Bypass the participant's dialog handler while the old frame can
+            # still be visible. Reading the device cannot confirm it twice.
+            image = participant.device.screenshot()
+        except RequestHumanTakeover as error:
+            # ADB can briefly lose the game display during the transition.
+            # Keep explicit SDK/authorization messages as terminal errors.
+            if str(error):
+                raise
+            confirmed = 0
+        else:
+            if image is not None and image.shape[:2] == (720, 1280) and current_login_page_visible(image):
+                confirmed += 1
+                if confirmed == 2:
+                    participant._remote_login_ocr_at = 0
+                    participant._remote_login_ocr_text = ''
+                    participant.device.click_record_clear()
+                    participant.device.stuck_record_clear()
+                    return
+            else:
+                confirmed = 0
+        time.sleep(.5)
+    raise GameStuckError('异地登录弹窗确认后未能核实登录页，保留断点')
 
 
 def install_login_expiry_guard(device, window_name):
