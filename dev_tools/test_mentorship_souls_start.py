@@ -65,6 +65,54 @@ class SoulsStartTests(unittest.TestCase):
                 reader.return_value.detect_and_ocr.return_value = [SimpleNamespace(ocr_text=s) for s in labels]
                 self.assertEqual(souls._first_floor_preview(None), expected)
 
+    def test_custom_drop_preview_requires_complete_observed_layout(self):
+        old = ['时运加成', '2天后结']
+        valid = ['自选掉落', '时运加成', '未指定每日自选御魂掉落(0/120)']
+        cases = (
+            (old, valid, True),
+            (old, ['时运加成', '2天后结'], False),
+            (old, valid[:2], False),
+            (['掉落3-6星御魂'], valid, False),
+            (old, valid + ['掉落3-6星御魂'], False),
+            (old, valid[:2] + ['未指定每日自选御魂掉落(0/30)'], False),
+        )
+        for normal, custom, expected in cases:
+            with self.subTest(normal=normal, custom=custom), patch.object(souls, 'RuleOcr') as reader:
+                reader.return_value.detect_and_ocr.side_effect = [
+                    [SimpleNamespace(ocr_text=text) for text in normal],
+                    [SimpleNamespace(ocr_text=text) for text in custom],
+                ]
+                self.assertEqual(souls._first_floor_preview(None), expected)
+
+    def test_settings_close_requires_verified_labels(self):
+        import numpy as np
+        for labels, close in ((('设置', '声音', '画质'), True),
+                              (('设直', '声音', '画质'), True),
+                              (('设置', '画质'), False),
+                              (('御魂', '挑战'), False)):
+            with self.subTest(labels=labels), patch.object(souls, 'RuleOcr') as reader:
+                device = Mock()
+                device.image = np.zeros((720, 1280, 3), dtype=np.uint8)
+                reader.return_value.detect_and_ocr.return_value = [
+                    SimpleNamespace(ocr_text=text) for text in labels]
+                self.assertEqual(souls._close_profile_settings(device), close)
+                if close:
+                    device.click.assert_called_once_with(1109, 98, control_name='mentorship_close_profile_settings')
+                else:
+                    device.click.assert_not_called()
+
+    def test_closed_settings_require_two_nonbattle_courtyard_frames(self):
+        task, device = Mock(), Mock()
+        task.is_in_real_battle.return_value = False
+        task.battle_result_visible.return_value = False
+        with patch.object(souls.time, 'sleep'):
+            task.ui_page_appear.side_effect = [True, True]
+            self.assertTrue(souls._courtyard_after_settings(task, device))
+            task.ui_page_appear.side_effect = [True, False]
+            self.assertFalse(souls._courtyard_after_settings(task, device))
+            task.is_in_real_battle.return_value = True
+            self.assertFalse(souls._courtyard_after_settings(task, device))
+
 
 if __name__ == '__main__':
     unittest.main()

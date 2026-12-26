@@ -180,16 +180,50 @@ def _leave_soul_equipment(device):
     return True
 
 
+def _close_profile_settings(device):
+    image = device.image
+    if not isinstance(image, np.ndarray) or image.shape[:2] != (720, 1280):
+        return False
+    box = (540, 50, 510, 130)
+    reader = RuleOcr(roi=box, area=box, mode='Full', method='Default',
+                     keyword='', name='mentorship_profile_settings')
+    words = ''.join(''.join(row.ocr_text.split()) for row in reader.detect_and_ocr(image))
+    if not (('设置' in words or '设直' in words) and '声音' in words and '画质' in words):
+        return False
+    # Same verified profile-settings layout and close control as TripleAwakening.
+    device.click(1109, 98, control_name='mentorship_close_profile_settings')
+    return True
+
+
+def _courtyard_after_settings(task, device):
+    for _ in range(2):
+        time.sleep(.5)
+        device.screenshot()
+        if (task.is_in_real_battle(False) or task.battle_result_visible()
+                or not task.ui_page_appear(page_main)):
+            return False
+    return True
+
+
 def _leave_preparation(task, device):
     """Leave without starting and positively confirm the soul selection page."""
     deadline = time.monotonic() + 45
     last_click = 0
     device.stuck_record_clear()
+    settings_closed = False
     while time.monotonic() < deadline:
         device.screenshot()
         if detect(device.image, 'orochi_selected_one') and task.I_OROCHI_FIRE.match(device.image):
             return True
         if time.monotonic() - last_click >= 1.5:
+            if (not settings_closed and not task.is_in_real_battle(False)
+                    and not task.battle_result_visible() and _close_profile_settings(device)):
+                settings_closed = True
+                last_click = time.monotonic()
+                if _courtyard_after_settings(task, device):
+                    logger.info('Interrupted souls preparation recovered after closing profile settings')
+                    return True
+                continue
             if _leave_soul_equipment(device):
                 last_click = time.monotonic()
             elif task.I_FALSE.match(device.image):
@@ -271,7 +305,21 @@ def _first_floor_preview(image):
     reader = RuleOcr(roi=box, area=box, mode='Full', method='Default',
                      keyword='', name='mentorship_drop_preview')
     labels = [''.join(row.ocr_text.split()) for row in reader.detect_and_ocr(image)]
-    return len(labels) == 1 and bool(re.fullmatch(r'掉落1[-－—–~～]3星御魂', labels[0]))
+    normal_preview = r'掉落1[-－—–~～]3星御魂'
+    if len(labels) == 1 and re.fullmatch(normal_preview, labels[0]):
+        return True
+    # The custom-drop event replaces the usual drop-range text. This is only
+    # called after the selected first-floor ribbon and challenge button match.
+    box = (875, 165, 355, 155)
+    reader = RuleOcr(roi=box, area=box, mode='Full', method='Default',
+                     keyword='', name='mentorship_custom_drop_preview_v10')
+    custom = [''.join(row.ocr_text.split()) for row in reader.detect_and_ocr(image)]
+    if any(re.fullmatch(r'掉落\d+[-－—–~～]\d+星御魂', label)
+           and not re.fullmatch(normal_preview, label) for label in labels + custom):
+        return False
+    return ('自选掉落' in custom and '时运加成' in custom
+            and any(re.fullmatch(r'(?:未指定)?每日自选御魂掉落[（(](?:[0-9]|[1-9][0-9]|1[01][0-9]|120)[/／]120[）)]', label)
+                    for label in custom))
 
 
 def _start_souls_preparation(task, device):
@@ -333,6 +381,7 @@ def run_apprentice_souls(config, device, rounds=15, day=None, character=local_te
     if wins == rounds:
         return wins
 
+    logger.info('Mentorship souls verification loaded: custom-drop-preview-v10')
     task = OrochiTask(config, device)
     if record.get('preparing', False):
         if record['pending'] or not _leave_preparation(task, device):
