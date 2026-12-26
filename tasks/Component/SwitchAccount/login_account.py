@@ -30,6 +30,44 @@ def dismiss_new_server_promotion(task):
     return False
 
 
+def normalize_server_name(server):
+    normalized = ''.join(server.split()).strip('!！:：|｜').replace('极乐沙城', '极乐砂城')
+    for prefix in ('网易-', '网易一'):
+        if normalized.startswith(prefix):
+            return normalized[len(prefix):]
+    return normalized
+
+
+def sdk_account_login_visible(image):
+    shape = getattr(image, 'shape', None)
+    if not isinstance(shape, tuple) or shape[:2] != (720, 1280):
+        return False
+    box = (360, 175, 570, 380)
+    reader = RuleOcr(roi=box, area=box, mode='Full', method='Default',
+                     keyword='', name='sdk_account_login_panel')
+    rows = reader.detect_and_ocr(image)
+    labels = [''.join(row.ocr_text.split()) for row in rows]
+    if '登录' not in labels or not any('上次登录' in label for label in labels):
+        return False
+    if '其他账号登录' in labels:
+        return True
+    # The saved-account panel can omit the alternate-login label. Require a
+    # single mailbox and the exact Login button in their own regions instead.
+    mailboxes = [row for row, text in zip(rows, labels) if '@' in text or '＠' in text]
+    buttons = [row for row, text in zip(rows, labels) if text == '登录']
+    if len(mailboxes) != 1 or len(buttons) != 1:
+        return False
+
+    def in_region(row, left, top, right, bottom):
+        points = row.box
+        x = box[0] + sum(float(p[0]) for p in points) / len(points)
+        y = box[1] + sum(float(p[1]) for p in points) / len(points)
+        return left <= x <= right and top <= y <= bottom
+
+    return (in_region(mailboxes[0], 440, 270, 875, 350)
+            and in_region(buttons[0], 450, 390, 830, 490))
+
+
 class LoginAccount(BaseTask, SwitchAccountAssets):
     recover_switch_connection = False
 
@@ -62,6 +100,17 @@ class LoginAccount(BaseTask, SwitchAccountAssets):
             else:
                 recognized_frames = 0
         raise AccountSwitchConnectionError(returned=False)
+
+    def selected_server_matches(self, server):
+        expected = normalize_server_name(server)
+        for frame in range(2):
+            observed = normalize_server_name(self.get_svr_name())
+            if observed != expected:
+                logger.warning('Selected server mismatch: expected %s, observed %s', server, observed)
+                return False
+            if frame == 0:
+                time.sleep(0.5)
+        return True
 
     def login_banner_matches(self, accountInfo):
         box = (450, 50, 400, 60)
@@ -97,9 +146,12 @@ class LoginAccount(BaseTask, SwitchAccountAssets):
                     logger.warning('Back key did not close account selector: %s', error)
         return not self.account_selector_open()
 
-    def appear(self, button, *args, **kwargs):
-        matched = super().appear(button, *args, **kwargs)
-        if matched or button is not self.I_CHECK_LOGIN_FORM:
+    def appear(self, target, *args, **kwargs):
+        if not getattr(self, '_appear_contract_logged', False):
+            logger.info('LoginAccount matcher loaded: login-appear-target-v1')
+            self._appear_contract_logged = True
+        matched = super().appear(target, *args, **kwargs)
+        if matched or target is not self.I_CHECK_LOGIN_FORM:
             return matched
         from tasks.GameUi.login_page import current_login_page_visible
         return current_login_page_visible(self.device.image)
@@ -113,6 +165,12 @@ class LoginAccount(BaseTask, SwitchAccountAssets):
                     self.I_CHECK_LOGIN_FORM, self.I_SA_NETEASE_GAME_LOGO,
                     self.I_SA_SWITCH_ACCOUNT_BTN, self.I_SA_LOGIN_FORM_APPLE)):
                 return True
+            if (self.appear(self.I_SA_CHECK_SELECT_SVR_1)
+                    or self.appear(self.I_SA_CHECK_SELECT_SVR_2)
+                    or self.ocr_appear(self.O_SA_CHECK_SELECT_SVR)):
+                self.click(self.C_SA_LOGIN_FORM_CANCEL_SVR_SELECT, interval=1.5)
+                time.sleep(0.5)
+                continue
             time.sleep(0.5)
         return False
 
@@ -128,8 +186,23 @@ class LoginAccount(BaseTask, SwitchAccountAssets):
             # authentication. The caller verifies the selected account there.
             if self.appear(self.I_SA_SWITCH_ACCOUNT_BTN):
                 return True
-            if self.appear(self.I_CHECK_LOGIN_FORM) and not self.appear(self.I_SA_NETEASE_GAME_LOGO):
+            if (self.appear(self.I_CHECK_LOGIN_FORM)
+                    and not self.appear(self.I_SA_NETEASE_GAME_LOGO)
+                    and not sdk_account_login_visible(self.device.image)):
                 return True
+            if sdk_account_login_visible(self.device.image):
+                box = (450, 390, 380, 100)
+                reader = RuleOcr(roi=box, area=box, mode='Full', method='Default',
+                                 keyword='', name='sdk_verified_login_button')
+                rows = [row for row in reader.detect_and_ocr(self.device.image)
+                        if ''.join(row.ocr_text.split()) == '登录']
+                if len(rows) == 1:
+                    points = rows[0].box
+                    self.device.click(int(box[0] + sum(float(point[0]) for point in points) / len(points)),
+                                      int(box[1] + sum(float(point[1]) for point in points) / len(points)),
+                                      control_name='sdk_verified_account_login')
+                    time.sleep(2)
+                continue
             self.appear_then_click(self.I_SA_ACCOUNT_LOGIN_BTN, interval=1)
         logger.warning('Account authentication did not reach a supported page within %ss', timeout)
         return False
@@ -320,17 +393,39 @@ class LoginAccount(BaseTask, SwitchAccountAssets):
             logger.info('Verified selected SDK mailbox on two fresh frames: sdk-selected-domain-v4')
         return True
 
+    def verify_saved_account_panel(self, identity):
+        """Verify the front dialog before a background welcome banner can dismiss it."""
+        box = (440, 270, 440, 80)
+        reader = RuleOcr(roi=box, area=box, mode='Full', method='Default',
+                         keyword='', name='sdk_saved_account_panel_identity')
+        for frame in range(2):
+            self.screenshot()
+            if not sdk_account_login_visible(self.device.image):
+                return False
+            narrow = self.O_SA_ACCOUNT_ACCOUNT_SELECTED.ocr_single(self.device.image).strip()
+            rows = [row for row in reader.detect_and_ocr(self.device.image)
+                    if '@' in row.ocr_text or '＠' in row.ocr_text]
+            if not identity.selected(narrow, rows):
+                return False
+            if frame == 0:
+                time.sleep(.5)
+        logger.info('Saved-account login dialog verified on two frames: sdk-saved-panel-v1')
+        return True
+
     def selectAccount(self, accountInfo: AccountInfo):
         self._sdk_selection_unverified = False
         identity = SdkIdentity(accountInfo, self.__dict__.get("sdk_login_roster", ()))
         logger.info("start selectAccount")
         self.screenshot()
+        sdk_panel = sdk_account_login_visible(self.device.image)
+        if sdk_panel and self.verify_saved_account_panel(identity):
+            return True
         banner_box = (450, 50, 400, 60)
         banner = ''.join(item.ocr_text.replace(' ', '')
                          for item in RuleOcr(roi=banner_box, area=banner_box, mode='Full',
                                              method='Default', keyword='',
                                              name='login_selected_account_banner').detect_and_ocr(self.device.image))
-        if identity.direct(banner):
+        if not sdk_panel and identity.direct(banner):
             # The login page already has this account selected. Its own row is
             # absent from the account list, so searching for it can never
             # succeed; close the selector and enter with the current account.
@@ -520,7 +615,12 @@ class LoginAccount(BaseTask, SwitchAccountAssets):
             else:
                 idle_rounds = 0
             last_clicks = len(self.device.click_record)
-            if (stale_selector_attempts < 3 and self.account_selector_open()
+            sdk_panel = sdk_account_login_visible(self.device.image)
+            sdk_login_form = self.appear(self.I_SA_NETEASE_GAME_LOGO) or sdk_panel
+            if (stale_selector_attempts < 3
+                    and not sdk_panel
+                    and not (sdk_login_form and self.appear(self.I_SA_ACCOUNT_LOGIN_BTN))
+                    and self.account_selector_open()
                     and self.login_banner_matches(accountInfo)):
                 logger.info('Target account already selected behind an open account selector; close it')
                 self.device.click_record_clear()
@@ -541,7 +641,7 @@ class LoginAccount(BaseTask, SwitchAccountAssets):
                 isAccountLogon = True
                 continue
             # 处于选择账号界面
-            if self.appear(self.I_SA_NETEASE_GAME_LOGO) and not self.appear(self.I_SA_LOGIN_FORM_APPLE):
+            if sdk_login_form and not self.appear(self.I_SA_LOGIN_FORM_APPLE):
                 if not accountInfo.account:
                     logger.error("param account is None,cannot switch account")
                     return False
@@ -608,6 +708,11 @@ class LoginAccount(BaseTask, SwitchAccountAssets):
             logger.info("try to find character with svrName %s", accountInfo.svr)
             isCharacterSelected = self.switch_svr(accountInfo.svr)
         if isAccountLogon and isCharacterSelected:
+            if accountInfo.svr:
+                if not self.selected_server_matches(accountInfo.svr):
+                    if not self.switch_svr(accountInfo.svr) or not self.selected_server_matches(accountInfo.svr):
+                        logger.warning('Cannot verify selected server for %s-%s', accountInfo.character, accountInfo.svr)
+                        return False
             # 成功登录账号 找到角色
             # self.ui_click_until_disappear(self.C_SA_LOGIN_FORM_ENTER_GAME_BTN, stop=self.I_CHECK_LOGIN_FORM)
             logger.info("character %s-%s account:%s %s login Success", accountInfo.character, accountInfo.svr,
@@ -646,7 +751,10 @@ class LoginAccount(BaseTask, SwitchAccountAssets):
                 if not self.appear(stop):
                     return
             raise GameStuckError('User center did not close after a single verified click')
+        deadline = time.monotonic() + 30
         while 1:
+            if time.monotonic() >= deadline:
+                raise GameStuckError('Account switch transition did not disappear within 30 seconds')
             self.screenshot()
             if not self.appear(stop):
                 break
