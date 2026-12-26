@@ -11,14 +11,16 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+from module.atom.image import RuleImage
 from module.atom.ocr import RuleOcr
 from module.exception import GameNotRunningError, GameStuckError
 from module.logger import logger
-from tasks.GameUi.page import page_main, page_soul_zones
+from tasks.GameUi.page import page_main, page_exploration, page_soul_zones
 from tasks.Orochi.script_task import ScriptTask as BaseOrochiTask
 from tasks.Component.GeneralBattle.config_general_battle import GeneralBattleConfig
 from tasks.GotoMain.script_task import ScriptTask as GotoMain
 from tasks.GlobalGame.assets import GlobalGameAssets
+from .exceptions import AssistQuotaExhausted
 from .vision import detect
 from .settlement import dismiss_souls_reward, dismiss_assistant_privacy, dismiss_soul_fortune
 
@@ -66,11 +68,7 @@ class NoAssistShikigami(Exception):
     """The apprentice has no assist shikigami available for souls."""
 
 
-class AssistQuotaExhausted(RuntimeError):
-    """The apprentice's assist uses are used up; a normal daily outcome."""
-
-
-def _assist_card(image, allowed_limits=(15,), allow_multiple=False):
+def _assist_card(image, allowed_limits=(15,), allow_multiple=False, *, first_slot=False):
     """Check the crossed swords on the same card as the assist counter.
 
     None means that the card or its marker could not be identified safely.
@@ -83,6 +81,8 @@ def _assist_card(image, allowed_limits=(15,), allow_multiple=False):
         if count and int(count.group(2)) in allowed_limits and 0 <= int(count.group(1)) <= int(count.group(2)):
             x = 210 + int(np.mean(item.box[:, 0]))
             y = 580 + int(np.mean(item.box[:, 1]))
+            if first_slot and not (275 <= x <= 415 and 590 <= y <= 675):
+                continue
             matches.append((x, y, int(count.group(1)), int(count.group(2))))
     if not matches or (len(matches) != 1 and not allow_multiple):
         return None, None
@@ -119,7 +119,7 @@ def _assist_win_eligible(record):
 
 
 def _confirm_opened_assist(device, record, path):
-    state, _ = _assist_card(device.image)
+    state, _ = _first_assist_state(device.image)
     if state != 'deployed':
         return False
     record['battle_assist_verified'] = True
@@ -133,9 +133,120 @@ def _assist_in_lineup(image):
     return True if state == 'deployed' else False if state in ('available', 'exhausted') else None
 
 
+_ASSIST_DETAIL_CLOSE = RuleImage(
+    roi_front=(1150, 65, 50, 39), roi_back=(1120, 45, 120, 79),
+    threshold=.90, method='Template matching',
+    file='./tasks/Mentorship/assets/assist_detail_close.png',
+)
+
+
+def _assist_detail_close_point(image):
+    if not isinstance(image, np.ndarray) or image.shape != (720, 1280, 3):
+        return None
+    button = _ASSIST_DETAIL_CLOSE
+    template = button.image
+    result = cv2.matchTemplate(button.corp(image), template, cv2.TM_CCOEFF_NORMED)
+    _, score, _, (dx, dy) = cv2.minMaxLoc(result)
+    if score < button.threshold:
+        return None
+    x, y, _, _ = button.roi_back
+    h, w = template.shape[:2]
+    return (x + dx + w // 2, y + dy + h // 2)
+
+
+def _assist_roster(image):
+    """Read the expanded roster position and whether the first card looks ordinary."""
+    if not isinstance(image, np.ndarray) or image.shape != (720, 1280, 3):
+        return None, False
+    box = (0, 445, 1140, 275)
+    reader = RuleOcr(roi=box, area=box, mode='Full', method='Default',
+                     keyword='', name='mentorship_assist_roster')
+    search = all_filter = False
+    positions = set()
+    card_labels = []
+    first_counter = False
+    for row in reader.detect_and_ocr(image):
+        word = ''.join(row.ocr_text.split())
+        x = int(np.mean(row.box[:, 0]))
+        y = box[1] + int(np.mean(row.box[:, 1]))
+        search |= (220 <= x <= 565 and 455 <= y <= 508
+                   and word in {'搜索式神', '搜索', 'Q搜索式神', 'Q搜索'})
+        all_filter |= 32 <= x <= 103 and 630 <= y <= 694 and word == '全部'
+        position = re.fullmatch(r'([0-9]{1,3})[/／]([0-9]{1,3})', word)
+        if 980 <= x <= 1110 and 678 <= y <= 716 and position is not None:
+            index, total = map(int, position.groups())
+            if 0 <= index <= total and total > 0:
+                positions.add((index, total))
+        if 265 <= x <= 1070 and 650 <= y <= 675 and re.fullmatch(r'[0-9]{5,24}', word):
+            card_labels.append(x)
+        if 275 <= x <= 415 and 590 <= y <= 675 and re.search(r'\d[/／]\d', word):
+            first_counter = True
+    # Moving unit artwork can temporarily obscure the search label. The level
+    # text on distinct cards provides an independent cue in that layout.
+    distinct_cards = len(card_labels) >= 2 and max(card_labels) - min(card_labels) >= 70
+    if not (all_filter and len(positions) == 1 and (search or distinct_cards)):
+        return None, False
+    position = positions.pop()
+    ordinary_first = (position[0] == 0 and not first_counter
+                      and any(295 <= x <= 365 for x in card_labels)
+                      and any(410 <= x <= 495 for x in card_labels))
+    return position, ordinary_first
+
+
+def _first_assist_state(image):
+    if _assist_detail_close_point(image) is not None:
+        return None, None
+    position, ordinary_first = _assist_roster(image)
+    if position is not None and position[0] != 0:
+        return None, None
+    state, card = _assist_card(image, first_slot=True)
+    if state is not None:
+        return state, card
+    if ordinary_first:
+        return 'absent', position
+    return None, None
+
+
+_SOULS_ASSIST_QUOTA_MESSAGE = '徒弟今日协战次数已用完，跳过剩余御魂'
+
+
+def _skip_souls_for_assist_quota(task, device, record, path):
+    if not _leave_preparation(task, device):
+        raise GameStuckError('协战次数用完，尚未确认安全退出准备页，保留进度')
+    record.update(preparing=False, pending=False, battle_assist_verified=False,
+                  assist_quota_exhausted=True)
+    _save(path, record)
+    raise AssistQuotaExhausted(_SOULS_ASSIST_QUOTA_MESSAGE)
+
+
+def _assist_view(task, device):
+    """Close a recognized detail overlay and classify the resulting frame."""
+    if not task.I_PREPARE_HIGHLIGHT.match(device.image):
+        return 'outside'
+    point = _assist_detail_close_point(device.image)
+    if point is not None:
+        device.click(*point, control_name='mentorship_close_assist_detail')
+        time.sleep(.8)
+        device.screenshot()
+        if not task.I_PREPARE_HIGHLIGHT.match(device.image):
+            return 'outside'
+        if _assist_detail_close_point(device.image) is not None:
+            return 'obstructed'
+    if _assist_card(device.image, first_slot=True)[0] is not None:
+        return 'cards'
+    if _assist_roster(device.image)[0] is not None:
+        return 'roster'
+    return 'clear'
+
+
 def _open_assist_cards(task, device):
     if not task.I_PREPARE_HIGHLIGHT.match(device.image):
         return False
+    opened_detail = _assist_detail_close_point(device.image) is not None
+    if opened_detail:
+        return _assist_view(task, device) in ('cards', 'roster')
+    if _assist_roster(device.image)[0] is not None:
+        return True
     box = (0, 80, 1120, 640)
     reader = RuleOcr(roi=box, area=box, mode='Full', method='Default',
                      keyword='', name='mentorship_assist_adjust')
@@ -144,24 +255,22 @@ def _open_assist_cards(task, device):
     footer = ''.join(row.ocr_text for row in rows).replace(' ', '')
     if len(matches) > 1 or (not matches and '点击式神区域进行配置' not in footer):
         return False
-    for attempt in range(3):
-        device.click(640, 550, control_name='mentorship_open_lineup_center')
-        time.sleep(2)
-        device.screenshot()
-        if not task.I_PREPARE_HIGHLIGHT.match(device.image):
-            if _leave_soul_equipment(device):
-                time.sleep(.8)
-                device.screenshot()
-            return False
-        state, _ = _assist_card(device.image)
-        if state is not None:
-            return True
-        device.click(590, 350, control_name='mentorship_open_deployed_unit')
-        time.sleep(2)
-        device.screenshot()
-        state, _ = _assist_card(device.image)
-        if state is not None:
-            return True
+    for _ in range(3):
+        for x, y, name in ((640, 550, 'mentorship_open_lineup_center'),
+                           (590, 350, 'mentorship_open_deployed_unit')):
+            device.click(x, y, control_name=name)
+            time.sleep(2)
+            device.screenshot()
+            view = _assist_view(task, device)
+            if view in ('cards', 'roster'):
+                return True
+            if view == 'outside':
+                if _leave_soul_equipment(device):
+                    time.sleep(.8)
+                    device.screenshot()
+                return False
+            if view == 'obstructed':
+                return False
     return False
 
 
@@ -178,6 +287,20 @@ def _leave_soul_equipment(device):
         return False
     device.click(*button.coord(), control_name='mentorship_leave_soul_equipment')
     return True
+
+
+def _exploration_visible(task, device):
+    if task.ui_page_appear(page_exploration):
+        return True
+    image = device.image
+    if not isinstance(image, np.ndarray) or image.shape[:2] != (720, 1280):
+        return False
+    box = (0, 0, 1280, 720)
+    reader = RuleOcr(roi=box, area=box, mode='Full', method='Default',
+                     keyword='', name='mentorship_exploration_recovery_v8')
+    labels = {''.join(row.ocr_text.split()) for row in reader.detect_and_ocr(image)}
+    return ('妖气探索' in labels and len(labels & {'石距副本', '经验妖怪', '金币妖怪',
+                                                '式神碎片', '守护历练'}) >= 2)
 
 
 def _close_profile_settings(device):
@@ -206,15 +329,33 @@ def _courtyard_after_settings(task, device):
 
 
 def _leave_preparation(task, device):
-    """Leave without starting and positively confirm the soul selection page."""
+    """Leave without starting and confirm a safe non-battle page."""
     deadline = time.monotonic() + 45
     last_click = 0
+    safe_page = None
     device.stuck_record_clear()
     settings_closed = False
     while time.monotonic() < deadline:
         device.screenshot()
         if detect(device.image, 'orochi_selected_one') and task.I_OROCHI_FIRE.match(device.image):
             return True
+        current_page = None
+        if (not task.is_in_real_battle(False)
+                and not task.battle_result_visible()):
+            for page in (page_main, page_exploration):
+                visible = (_exploration_visible(task, device) if page is page_exploration
+                           else task.ui_page_appear(page))
+                if visible:
+                    current_page = page
+                    break
+        if current_page is not None:
+            if safe_page is current_page:
+                logger.info('Interrupted souls preparation recovered on verified non-battle page')
+                return True
+            safe_page = current_page
+            time.sleep(.5)
+            continue
+        safe_page = None
         if time.monotonic() - last_click >= 1.5:
             if (not settings_closed and not task.is_in_real_battle(False)
                     and not task.battle_result_visible() and _close_profile_settings(device)):
@@ -352,6 +493,34 @@ def _start_souls_preparation(task, device):
     raise GameStuckError('御魂挑战后未确认准备或战斗，保留断点待核对')
 
 
+def enter_souls_page(task, device):
+    if task.ui_goto_page(page_soul_zones, timeout=35):
+        return True
+    reader = RuleOcr(roi=(0, 540, 1280, 180), area=(0, 540, 1280, 180),
+                     mode='Full', method='Default', keyword='', name='mentorship_souls_entry')
+    for attempt in range(3):
+        device.stuck_record_clear()
+        if (_exploration_visible(task, device) is not True
+                and not task.ui_goto_page(page_exploration, timeout=60)):
+            continue
+        device.screenshot()
+        if not _exploration_visible(task, device):
+            continue
+        rows = reader.detect_and_ocr(device.image)
+        targets = [row for row in rows if ''.join(row.ocr_text.split()) in ('御魂', '御魂副本')]
+        if len(targets) != 1:
+            continue
+        points = targets[0].box
+        position = (int(sum(point[0] for point in points) / len(points)),
+                    int(sum(point[1] for point in points) / len(points) + 540))
+        device.click(*position, control_name='mentorship_souls_verified_entry')
+        time.sleep(1)
+        if task.ui_goto_page(page_soul_zones, timeout=20):
+            return True
+    device.save_screenshot(genre='mentorship_souls_entry_unconfirmed', interval=0)
+    return False
+
+
 def run_apprentice_souls(config, device, rounds=15, day=None, character=local_text('LOCAL_SUPPORT_004'), server='砂狐乐园'):
     if config.config_name != 'oas_leveling' or rounds != 15:
         raise ValueError('徒弟御魂配置不匹配')
@@ -381,15 +550,18 @@ def run_apprentice_souls(config, device, rounds=15, day=None, character=local_te
     if wins == rounds:
         return wins
 
-    logger.info('Mentorship souls verification loaded: custom-drop-preview-v10')
+    logger.info('Mentorship souls verification loaded: custom-drop-preview-v10 assist-first-slot-v16')
+    if (record.get('assist_quota_exhausted') is True and not record['pending']
+            and not record.get('preparing')):
+        raise AssistQuotaExhausted(_SOULS_ASSIST_QUOTA_MESSAGE)
     task = OrochiTask(config, device)
     if record.get('preparing', False):
         if record['pending'] or not _leave_preparation(task, device):
             raise RuntimeError(f'御魂准备阶段曾中断，未确认安全退出，保留进度 {path}')
         record.update(preparing=False, battle_assist_verified=False)
         _save(path, record)
-    if not task.ui_goto_page(page_soul_zones, timeout=35):
-        raise RuntimeError('徒弟无法打开御魂入口')
+    if not enter_souls_page(task, device):
+        raise GameStuckError('徒弟御魂入口安全重进后仍未确认')
     if not task.orochi_enter() or not task.check_layer('壹层'):
         raise RuntimeError('徒弟无法选择御魂壹层')
     record.setdefault('require_assist', True)
@@ -415,11 +587,9 @@ def run_apprentice_souls(config, device, rounds=15, day=None, character=local_te
 
     battle_config = GeneralBattleConfig()
     assist_verified = False
-    assist_exhausted = False
     while wins < safe_limit:
         if record.get('require_assist'):
             assist_verified = False
-            assist_exhausted = False
             _set_souls_lock(task, device, False)
         device.screenshot()
         if not (detect(device.image, 'orochi_selected_one') and task.I_OROCHI_FIRE.match(device.image)):
@@ -428,9 +598,10 @@ def run_apprentice_souls(config, device, rounds=15, day=None, character=local_te
         record['battle_assist_verified'] = False
         _save(path, record)
         _start_souls_preparation(task, device)
-        if not assist_verified and not assist_exhausted:
+        if not assist_verified:
             deadline = time.monotonic() + 90
-            exhausted_frames = 0
+            quota_frames = 0
+            quota_evidence = None
             drag_attempts = 0
             next_drag = 0.0
             opened_cards = False
@@ -442,7 +613,7 @@ def run_apprentice_souls(config, device, rounds=15, day=None, character=local_te
                     logger.warning('指定御魂壹层已进入战斗，核验本场结算，不重复启动')
                     break
                 if task.I_PREPARE_HIGHLIGHT.match(device.image):
-                    assist_state, card = _assist_card(device.image)
+                    assist_state, card = _first_assist_state(device.image)
                     if assist_state == 'deployed':
                         logger.info('徒弟协战卡片已确认上阵')
                         assist_verified = True
@@ -458,6 +629,8 @@ def run_apprentice_souls(config, device, rounds=15, day=None, character=local_te
                             time.sleep(.8)
                             continue
                     if assist_state == 'available' and drag_attempts < 2 and time.monotonic() >= next_drag:
+                        quota_frames = 0
+                        quota_evidence = None
                         x, y = card
                         # The counter sits near the bottom of its card. Drag
                         # the card body to the middle deployed-unit slot.
@@ -467,18 +640,20 @@ def run_apprentice_souls(config, device, rounds=15, day=None, character=local_te
                         next_drag = time.monotonic() + 2
                         time.sleep(1)
                         continue
-                    exhausted_frames = exhausted_frames + 1 if assist_state == 'exhausted' else 0
-                    if exhausted_frames >= 3:
-                        device.save_screenshot(genre='mentorship_assist_not_deployed', interval=0)
-                        if record.get('require_assist'):
-                            if not _leave_preparation(task, device):
-                                raise RuntimeError('协战次数用完，无法安全退出准备页')
-                            record.update(preparing=False, pending=False)
-                            _save(path, record)
-                            raise AssistQuotaExhausted('徒弟协战次数已用完，御魂15场本轮不再进行')
-                        logger.warning('徒弟协战式神次数已用完，改为无协战继续御魂')
-                        assist_exhausted = True
-                        break
+                    evidence = ((assist_state, card if assist_state == 'absent' else None)
+                                if assist_state in ('absent', 'exhausted') else None)
+                    if evidence is None or evidence != quota_evidence:
+                        quota_frames = int(evidence is not None)
+                    else:
+                        quota_frames += 1
+                    quota_evidence = evidence
+                    if quota_frames >= 2:
+                        logger.info('首位协战检查已确认：%s，跳过当天剩余御魂',
+                                    '首位为普通式神' if assist_state == 'absent' else '协战次数已满')
+                        _skip_souls_for_assist_quota(task, device, record, path)
+                else:
+                    quota_frames = 0
+                    quota_evidence = None
                 time.sleep(.4)
             else:
                 device.save_screenshot(genre='mentorship_assist_unconfirmed', interval=0)
