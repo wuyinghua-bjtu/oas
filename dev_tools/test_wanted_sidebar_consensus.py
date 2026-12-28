@@ -31,6 +31,12 @@ class SidebarConsensusTests(unittest.TestCase):
                 side_effect=[rows(selection_roi, frame) for frame in selection])),
             execute_mission=Mock(return_value=True),
         )
+
+        def verify_board(*, allow_invite):
+            task._wanted_board_complete = True
+            return True
+
+        task.pre_work = Mock(side_effect=verify_board)
         task.is_wq_remained = lambda: ScriptTask.is_wq_remained(task)
         task.find_wq = lambda img, strict_progress: ScriptTask.find_wq(task, img, strict_progress)
         return task
@@ -46,6 +52,66 @@ class SidebarConsensusTests(unittest.TestCase):
             self.assertTrue(ScriptTask.complete_traced_quests(task))
         task.execute_mission.assert_called_once_with(task.O_WQ_TEXT_ALL, 12, 0)
         task.device.save_screenshot.assert_not_called()
+        task.pre_work.assert_called_once_with(allow_invite=False)
+
+    def test_both_readers_missing_mountain_rabbit_recheck_board_and_resume(self):
+        pending = [('12/12', 180), ('7/14', 310), ('悬赏封印', 340)]
+        missed = [('12/12', 180), ('悬赏封印', 340)]
+        finished = [('12/12', 180), ('14/14', 310), ('悬赏封印', 340)]
+        task = self.make_task([pending, missed, pending, finished], [pending, missed, pending, finished])
+
+        def verify_board(*, allow_invite):
+            task._wanted_board_complete = task.pre_work.call_count == 2
+            return True
+
+        task.pre_work.side_effect = verify_board
+        with patch('tasks.WantedQuests.script_task.sleep'):
+            self.assertTrue(ScriptTask.complete_traced_quests(task))
+        self.assertEqual([call.args[1] for call in task.execute_mission.call_args_list], [7, 7])
+        self.assertEqual(task.pre_work.call_count, 2)
+        self.assertTrue(all(call.kwargs == {'allow_invite': False}
+                            for call in task.pre_work.call_args_list))
+
+    def test_still_missing_after_board_check_does_not_run_another_battle(self):
+        pending = [('3/14', 310), ('悬赏封印', 340)]
+        missed = [('12/12', 180), ('悬赏封印', 340)]
+        task = self.make_task([pending, missed, missed], [pending, missed, missed])
+        task.pre_work.side_effect = None
+        task.pre_work.return_value = True
+        with patch('tasks.WantedQuests.script_task.sleep'):
+            self.assertFalse(ScriptTask.complete_traced_quests(task))
+        task.pre_work.assert_called_once_with(allow_invite=False)
+        task.execute_mission.assert_called_once()
+        task.device.save_screenshot.assert_called_once_with(genre='wanted_sidebar_finish_unconfirmed', interval=0)
+
+    def test_only_completed_row_from_first_read_still_requires_board_check(self):
+        missed = [('12/12', 180), ('悬赏封印', 340)]
+        task = self.make_task([missed, missed], [missed, missed])
+        task.pre_work.side_effect = None
+        task.pre_work.return_value = True
+        with patch('tasks.WantedQuests.script_task.sleep'):
+            self.assertFalse(ScriptTask.complete_traced_quests(task))
+        task.pre_work.assert_called_once_with(allow_invite=False)
+        task.execute_mission.assert_not_called()
+
+    def test_failed_board_recheck_keeps_retry_path(self):
+        pending = [('7/14', 310), ('悬赏封印', 340)]
+        missed = [('12/12', 180), ('悬赏封印', 340)]
+        task = self.make_task([pending, missed], [pending, missed])
+        task.pre_work.side_effect = None
+        task.pre_work.return_value = False
+        with patch('tasks.WantedQuests.script_task.sleep'):
+            self.assertFalse(ScriptTask.complete_traced_quests(task))
+        task.pre_work.assert_called_once_with(allow_invite=False)
+        task.execute_mission.assert_called_once()
+
+    def test_cooperation_only_does_not_retrace_unrelated_bounties(self):
+        completed = [('12/12', 180), ('悬赏封印', 340)]
+        task = self.make_task([completed], [completed])
+        task._wanted_cooperation_only = True
+        self.assertTrue(ScriptTask.complete_traced_quests(task))
+        task.pre_work.assert_not_called()
+        task.execute_mission.assert_not_called()
 
     def test_persistent_conflict_preserves_incomplete_status(self):
         task = self.make_task([[('0/12', 265), ('悬赏封印', 300)]] * 3,

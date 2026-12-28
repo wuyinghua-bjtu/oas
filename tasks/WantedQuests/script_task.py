@@ -105,10 +105,12 @@ class ScriptTask(WQExplore, SecretScriptTask, WantedQuestsAssets):
     def run(self):
         logger.info('WantedQuests loaded: verified-reward-overlay-v10')
         logger.info('WantedQuests loaded: sidebar-progress-consensus-v11')
+        logger.info('WantedQuests loaded: verify-board-before-finish-v12')
         self._secret_speed_excluded = set()
         self.want_strategy_excluding = []
         self.unwanted_boss_name_list = []
         con = self.config.model.wanted_quests
+        self._wanted_cooperation_only = self.get_config().cooperation_only
         unwanted_boss_names = con.wanted_quests_config.unwanted_boss_names
         if unwanted_boss_names is not None and unwanted_boss_names != '':
             import re
@@ -132,7 +134,7 @@ class ScriptTask(WQExplore, SecretScriptTask, WantedQuestsAssets):
                     if not self.ui_goto(page_shikigami_records):
                         raise GameStuckError('悬赏御魂切换入口未确认')
                     self.run_switch_soul_by_name(con.switch_soul_config.group_name, con.switch_soul_config.team_name)
-                preSuc = (self.pre_work_cooperation_only() if self.get_config().cooperation_only
+                preSuc = (self.pre_work_cooperation_only() if self._wanted_cooperation_only
                           else self.pre_work())
                 if preSuc:
                     break
@@ -178,6 +180,9 @@ class ScriptTask(WQExplore, SecretScriptTask, WantedQuestsAssets):
         error_count = 0
         saw_progress = False
         inconsistent_reads = 0
+        board_rechecks = 0
+        rechecked_since_progress = False
+        attempted_normal_bounty = False
         while 1:
             self.screenshot()
             if not self.is_wq_remained():
@@ -216,8 +221,30 @@ class ScriptTask(WQExplore, SecretScriptTask, WantedQuestsAssets):
             if re == -2:
                 if strict and getattr(self, '_wanted_clue_skipped', False):
                     raise GameStuckError('存在跳过的线索悬赏，无法确认追踪任务全部完成')
+                if self._wanted_blocked_rows:
+                    return False
+                if (not strict and not getattr(self, '_wanted_cooperation_only', False)
+                        and (attempted_normal_bounty or not self._wanted_clue_skipped)
+                        and not getattr(self, '_wanted_board_complete', False)):
+                    # The two readers use almost the same crop. Both can miss
+                    # the same unfinished row when the map sidebar changes.
+                    if rechecked_since_progress or board_rechecks >= 2:
+                        logger.warning('悬赏板复核后仍无法确认无剩余悬赏，保留任务等待重试')
+                        self.device.save_screenshot(genre='wanted_sidebar_finish_unconfirmed', interval=0)
+                        return False
+                    board_rechecks += 1
+                    rechecked_since_progress = True
+                    logger.info('侧栏暂未读到可执行悬赏，回悬赏板复核：verify-board-before-finish-v12')
+                    try:
+                        if not self.pre_work(allow_invite=False):
+                            return False
+                    except (GameStuckError, GamePageUnknownError, RewardUnconfirmed) as error:
+                        logger.warning('悬赏结束复核失败，保留任务等待重试：%s', error)
+                        return False
+                    if not getattr(self, '_wanted_board_complete', False):
+                        continue
                 logger.info("没有可执行悬赏，已完成或线索悬赏跳过，继续后续调度")
-                return not self._wanted_blocked_rows
+                return True
             if re == -1:
                 error_count += 1
                 # 没找到任务 尝试上滑
@@ -228,7 +255,11 @@ class ScriptTask(WQExplore, SecretScriptTask, WantedQuestsAssets):
             error_count = 0
             saw_progress = True
             self.O_WQ_TEXT_ALL.area = area
+            self._wanted_board_complete = False
             result = self.execute_mission(self.O_WQ_TEXT_ALL, total - cu, number_challenge)
+            if result != 'clue_skipped':
+                attempted_normal_bounty = True
+                rechecked_since_progress = False
             if result is False:
                 self._wanted_blocked_rows.append(area[1] + area[3] / 2)
                 logger.warning('当前悬赏路线暂不可用，保留未完成状态，继续其他悬赏')
@@ -272,7 +303,7 @@ class ScriptTask(WQExplore, SecretScriptTask, WantedQuestsAssets):
             next_run_datetime = next_run_datetime + time_delta
         self.set_next_run(task='WantedQuests', target=next_run_datetime)
 
-    def pre_work(self):
+    def pre_work(self, *, allow_invite=True):
         """
         前置工作，
         :return:
@@ -406,7 +437,9 @@ class ScriptTask(WQExplore, SecretScriptTask, WantedQuestsAssets):
 
         # 存在协作任务则邀请
         self.screenshot()
-        if self.appear(self.I_WQ_INVITE_1) or self.appear(self.I_WQ_INVITE_2) or self.appear(self.I_WQ_INVITE_3):
+        if allow_invite and (
+                self.appear(self.I_WQ_INVITE_1) or self.appear(self.I_WQ_INVITE_2)
+                or self.appear(self.I_WQ_INVITE_3)):
             if self.need_invite_vip():
                 self.all_cooperation_invite()
             else:
