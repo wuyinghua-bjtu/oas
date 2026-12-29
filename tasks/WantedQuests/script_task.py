@@ -776,8 +776,11 @@ class ScriptTask(WQExplore, SecretScriptTask, WantedQuestsAssets):
                 self.ui_click_until_disappear(self.I_FALSE)
                 return False
 
-    def secret(self, goto, num=1):
+    def open_secret_route(self, goto):
         self.ui_click(goto, self.I_WQSE_FIRE)
+
+    def secret(self, goto, num=1):
+        self.open_secret_route(goto)
         self.screenshot()
         if self.appear(self.I_SECRET_SPEED):
             raise SecretSpeedEncountered()

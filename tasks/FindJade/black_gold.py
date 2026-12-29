@@ -18,6 +18,18 @@ def rule(file, box, search=None, threshold=.8):
                      threshold=threshold,file='./tasks/FindJade/res/'+file)
 
 
+class CenteredRouteButton(RuleImage):
+    def coord(self):
+        now = monotonic()
+        if now - getattr(self,'last_click',float('-inf')) > 12:
+            self.clicks = 0
+        self.last_click = now
+        self.clicks = getattr(self,'clicks',0) + 1
+        if self.clicks > 3:
+            raise GameStuckError('Quest destination did not open after three centered clicks')
+        return self.front_center()
+
+
 TITLE=rule('blackgold_title.png',(574,37,136,41),(560,25,160,65))
 ALL=rule('blackgold_track_all.png',(1145,585,110,105),(1135,575,130,125))
 CANCEL_ALL=rule('blackgold_cancel_all.png',(1145,585,110,105),(1135,575,130,125))

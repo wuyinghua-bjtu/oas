@@ -231,13 +231,8 @@ class ScriptTask(GameUi, FindJadeAssets):
                         pending[0]['sender_tracked']=True
                         self.cooperation_report.flush()
                     self.cooperation_report.account_status(accountInfo, '继续完成小号协作部分')
-                    # Persist proven unproductive routes with the pending
-                    # invitation so an interrupted run does not repeat them.
-                    wq.sender_excluded_routes = {
-                        (route['kind'], route['destination'])
-                        for event in pending for route in event.get('excluded_routes', [])
-                        if route.get('kind') and route.get('destination')
-                        and route.get('kind') != '探索'}
+                    wq.sender_excluded_routes = WantedQuestsEx.resume_sender_exclusions(
+                        self.cooperation_report, accountInfo, pending, items)
                     wq.finish_sender_cooperation()
                     self.cooperation_report.sender_finished(accountInfo)
                     if not wq.open_cooperation_board():
@@ -514,6 +509,7 @@ class ScriptTask(GameUi, FindJadeAssets):
             "original_wait_until_stable": module.ScriptTask.wait_until_stable,
             "is_wq_remained": WantedQuestsEx.is_wq_remained,
             "read_wq_remained": module.ScriptTask.is_wq_remained,
+            "open_secret_route": WantedQuestsEx.open_sender_secret_route,
             "sender_routes": WantedQuestsEx.sender_routes,
             "sender_tracker_visible": WantedQuestsEx.sender_tracker_visible,
             "sender_challenge_tickets": WantedQuestsEx.sender_challenge_tickets,

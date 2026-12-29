@@ -236,6 +236,75 @@ def sender_challenge_tickets(self):
     return int(match.group()) if match else 0
 
 
+class SenderSecretEntryTimeout(GameStuckError):
+    """The same Go button is still visible after the secret entry wait."""
+
+
+def open_sender_secret_route(self, goto):
+    # The board can remain visible during a slow server response. Never send
+    # another tap after leaving it, even when the challenge screen is late.
+    deadline = monotonic() + 15
+    next_click = 0
+    clicks = 0
+    left_detail = False
+    while True:
+        self.screenshot()
+        if self.appear(self.I_WQSE_FIRE):
+            return
+        visible = self.appear(goto) and (
+            self.appear(self.I_DETAIL_TRACED_CURRENT) or self.appear(self.I_TRACE_TRUE)
+            or self.appear(self.I_WQ_TRACE_ONE_CHECK_OPENED))
+        now = monotonic()
+        if now >= deadline:
+            if visible and clicks == 3 and not left_detail:
+                raise SenderSecretEntryTimeout('Secret Go button still visible after 15 seconds')
+            raise GameStuckError('Secret entry transition unconfirmed; recheck sender progress')
+        if clicks and not visible:
+            left_detail = True
+        if visible and not left_detail and clicks < 3 and now >= next_click:
+            self.click(goto)
+            clicks += 1
+            next_click = now + 4
+        sleep(.2)
+
+
+def resume_sender_exclusions(report, account, pending, items):
+    excluded = {(route['kind'], route['destination'])
+                for event in pending for route in event.get('excluded_routes', [])
+                if route.get('kind') and route.get('destination') and route['kind'] != '探索'}
+    if len(pending) != 1 or not any(kind == '秘闻' for kind, _ in excluded):
+        return excluded
+    event = pending[0]
+    shared = [item for item in items if item.get('already_shared') and not item.get('completed')]
+    if not event.get('sender_tracked') or event.get('sender_deferred') or len(shared) != 1:
+        return excluded
+    progress = shared[0].get('sender_progress') or []
+    if (len(progress) != 2 or not 0 <= progress[0] < progress[1]
+            or len(report.matching_sender_cards(account, event, shared)) != 1):
+        return excluded
+    # Legacy reports did not distinguish entry timeouts from no progress.
+    # Reconsider those only on an identified, partially completed card.
+    failures = event.get('secret_entry_timeouts')
+    retry = {(kind, dest) for kind, dest in excluded if kind == '秘闻'
+             and (progress[0] > 0 if failures is None else failures.get(dest) == 1)}
+    if retry:
+        logger.info('FindJade secret entry v2: retry matched sender %s/%s via %s',
+                    *progress, sorted(dest for _, dest in retry))
+    return excluded - retry
+
+
+def record_sender_exclusions(event, excluded, destination, entry_timeout):
+    # Keep a failed floor across retries of other routes. Only a confirmed
+    # entry timeout qualifies for one more try on a subsequent invocation.
+    previous = {route['destination'] for route in event.get('excluded_routes', [])
+                if route.get('kind') == '秘闻' and route.get('destination')}
+    failures = event.setdefault('secret_entry_timeouts', {name: 1 for name in previous})
+    if entry_timeout:
+        failures[destination] = failures.get(destination, 0) + 1
+    saved = excluded | {('秘闻', name) for name in previous}
+    event['excluded_routes'] = [{'kind': kind, 'destination': dest} for kind, dest in sorted(saved)]
+
+
 def sender_tracker_visible(self):
     # The tracked-bounty list only renders inside a chapter map, so a missing
     # sidebar must not be read as "no quest left".
@@ -359,7 +428,8 @@ def finish_sender_cooperation(self):
             {'挑战': self.challenge, '探索': self.explore, '秘闻': self.secret,
              '御魂': self.sender_soul}[kind](button, batch)
         except (GameStuckError, ExploreWantedBoss) as error:
-            if not isinstance(error, ExploreWantedBoss) and str(error) != 'Quest destination did not open after three centered clicks':
+            if (not isinstance(error, (ExploreWantedBoss, SenderSecretEntryTimeout))
+                    and str(error) != 'Quest destination did not open after three centered clicks'):
                 raise
             if not hasattr(self, 'sender_excluded_routes'):
                 self.sender_excluded_routes = set()
@@ -368,8 +438,8 @@ def finish_sender_cooperation(self):
             account = getattr(self, 'support_account', None)
             if report is not None and account is not None:
                 for event in report.sender_pending(account):
-                    event['excluded_routes'] = [{'kind': route_kind, 'destination': route_destination}
-                                                for route_kind, route_destination in sorted(self.sender_excluded_routes)]
+                    record_sender_exclusions(event, self.sender_excluded_routes, destination,
+                                             isinstance(error, SenderSecretEntryTimeout))
                 report.flush()
             logger.warning('Sender route did not open; exclude %s %s and try another configured route', kind, destination)
             if not isinstance(error, ExploreWantedBoss):
