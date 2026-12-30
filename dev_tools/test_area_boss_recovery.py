@@ -2,12 +2,12 @@ import unittest
 import numpy as np
 from datetime import datetime
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 from module.exception import GameSessionExpiredError, GameStuckError
 from tasks.AreaBoss.script_task import (NoEligibleBounty, ScriptTask, _AREA_BOSS_TIMEZONE,
                                         _area_boss_game_day)
-from tasks.GameUi.page import page_area_boss, page_main
+from tasks.GameUi.page import page_area_boss, page_login, page_main, page_shikigami_records
 
 
 class AreaBossRecoveryTests(unittest.TestCase):
@@ -176,6 +176,42 @@ class AreaBossRecoveryTests(unittest.TestCase):
         self.assertTrue(ScriptTask.enter_area_boss(task))
         self.assertIs(task.ui_current, page_area_boss)
         task.ui_goto.assert_not_called()
+
+    def test_login_resets_navigation_guard_before_entering_shikigami_records(self):
+        task = Mock()
+        task.config.area_boss.switch_soul = SimpleNamespace(enable=True, enable_switch_by_name=False,
+                                                            switch_group_team=2)
+        task.ui_get_current_page.side_effect = [page_login, page_main, page_shikigami_records]
+        task.enter_area_boss.return_value = False
+        with patch('tasks.AreaBoss.script_task.Path') as path, \
+                patch('tasks.Restart.login.LoginHandler') as login_type:
+            path.return_value.__truediv__.return_value.exists.return_value = False
+            login = login_type.return_value
+            login.login_with_deadline.return_value = True
+            task.attach_mock(login, 'login')
+            ScriptTask.run_daily_two_bosses(task)
+
+        expected = [call.ui_get_current_page(skip_first_screenshot=False),
+                    call.device.stuck_record_clear(), call.device.click_record_clear(),
+                    call.login.login_with_deadline(label='AreaBoss'),
+                    call.device.stuck_record_clear(), call.device.click_record_clear(),
+                    call.ui_get_current_page(skip_first_screenshot=False),
+                    call.ui_goto(page_shikigami_records), call.run_switch_soul(2)]
+        task.assert_has_calls(expected)
+        login.app_login_with_deadline.assert_not_called()
+
+    def test_login_without_verified_courtyard_does_not_start_soul_switch(self):
+        task = Mock()
+        task.ui_get_current_page.return_value = page_login
+        with patch('tasks.AreaBoss.script_task.Path') as path, \
+                patch('tasks.Restart.login.LoginHandler') as login_type:
+            path.return_value.__truediv__.return_value.exists.return_value = False
+            login_type.return_value.login_with_deadline.return_value = True
+            ScriptTask.run_daily_two_bosses(task)
+
+        task.ui_goto.assert_not_called()
+        task.enter_area_boss.assert_not_called()
+        task.schedule_daily_area_boss.assert_called_once_with(False)
 
     def test_expired_session_reaches_scheduler_without_delay(self):
         task = Mock()

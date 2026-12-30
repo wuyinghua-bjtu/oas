@@ -66,7 +66,7 @@ class AreaBossResultUnknown(GameStuckError):
 
 
 class ScriptTask(GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
-    RESULT_RECOVERY_VERSION = 'area-boss-rank-recovery-v6'
+    RESULT_RECOVERY_VERSION = 'area-boss-login-handoff-v7'
     O_AB_GROUP_RANK = RuleOcr(roi=(890,415,95,85), area=(890,415,95,85),
                               mode='Single', method='Default', keyword='', name='ab_group_rank')
     # Keep both ends of the gesture inside the scrollable list.  The older
@@ -101,35 +101,43 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
                 self._verify_pending_bounty(expected)
                 progress = f'{day}:both_complete' if favorite_done else f'{day}:first_complete'
                 marker.write_text(progress, encoding='utf-8')
+            if progress == f'{day}:both_complete':
+                self._finish_daily_area_boss(marker)
+                return
+
+            if self.ui_get_current_page(skip_first_screenshot=False) is page_login:
+                stage = '恢复地域鬼王登录'
+                logger.warning('地域鬼王启动时处于登录界面，先恢复登录')
+                from tasks.Restart.login import LoginHandler
+                self.device.stuck_record_clear()
+                self.device.click_record_clear()
+                if not LoginHandler(config=self.config, device=self.device).login_with_deadline(label='AreaBoss'):
+                    raise GameStuckError('地域鬼王登录未确认')
+                self.device.stuck_record_clear()
+                self.device.click_record_clear()
+                if self.ui_get_current_page(skip_first_screenshot=False) is not page_main:
+                    raise GameStuckError('地域鬼王登录后未确认回到庭院')
+                logger.info('地域鬼王登录恢复：已确认庭院，继续任务导航')
+                stage = '准备地域鬼王'
+
             if progress == f'{day}:first_complete':
-                self.ui_get_current_page(skip_first_screenshot=False)
                 if not self.enter_area_boss():
                     raise GameStuckError('恢复收藏挑战时无法进入地域鬼王')
                 stage = '挑战收藏中的鲤鱼精'
                 self.open_favorite_species(self.config.area_boss.boss.favorite_species)
                 self.fight_open_detail_preserving_debuffs(activity_day=day)
-                progress = f'{day}:both_complete'
-                marker.write_text(progress, encoding='utf-8')
-            if progress == f'{day}:both_complete':
+                marker.write_text(f'{day}:both_complete', encoding='utf-8')
                 self._finish_daily_area_boss(marker)
                 return
-            # A manually triggered run can start while the game is still at
-            # login. Recover the session before attempting page navigation.
-            if self.ui_get_current_page() == page_login:
-                logger.warning('地域鬼王启动时处于登录界面，先恢复登录')
-                from tasks.Restart.login import LoginHandler
-                LoginHandler(config=self.config, device=self.device).app_login_with_deadline(
-                    label='AreaBoss')
             soul = self.config.area_boss.switch_soul
             if soul.enable or soul.enable_switch_by_name:
-                self.ui_get_current_page()
                 if not self.ui_goto(page_shikigami_records):
                     raise GameStuckError('无法进入式神录切换御魂')
                 if soul.enable:
                     self.run_switch_soul(soul.switch_group_team)
                 if soul.enable_switch_by_name:
                     self.run_switch_soul_by_name(soul.group_name, soul.team_name)
-            self.ui_get_current_page()
+                self.ui_get_current_page()
             if not self.enter_area_boss():
                 raise GameStuckError('无法进入地域鬼王')
 
