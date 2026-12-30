@@ -64,6 +64,8 @@ class PopularAreaBossTests(unittest.TestCase):
         task.ensure_ten_stars_preserving_debuffs.assert_called_once_with()
         self.assertEqual(excluded, [{'悬赏甲'}, {'悬赏甲', '热门乙'}])
         self.assertEqual(task.start_fight.call_count, 3)
+        self.assertEqual([item.args[2] for item in task._fight_daily_boss.call_args_list],
+                         ['bounty', 'popular_lv1', 'popular_lv1'])
         self.assertEqual(ScriptTask._load_popular_progress(self.marker, self.day),
                          {'day': self.day.isoformat(), 'bounty': '悬赏甲',
                           'popular': ['热门乙', '热门丙'], 'pending': None})
@@ -76,9 +78,18 @@ class PopularAreaBossTests(unittest.TestCase):
         task._open_popular_boss.side_effect = None
         task._open_popular_boss.return_value = '热门丙'
         self.run_mode(task)
-        task._verify_pending_popular.assert_called_once_with('热门乙')
+        task._verify_pending_popular.assert_called_once_with('热门乙', AreaBossFloor.ONE)
         task.open_maximum_bounty.assert_not_called()
         task.start_fight.assert_called_once()
+        self.assertEqual(ScriptTask._load_popular_progress(self.marker, self.day)['popular'], ['热门乙', '热门丙'])
+
+    def test_normal_popular_checkpoint_uses_normal_level_for_reconciliation(self):
+        task = self.task()
+        self.progress.update(bounty='悬赏甲', popular=['热门乙'], pending=['popular_lv1', '热门丙'])
+        ScriptTask._save_popular_progress(self.marker, self.progress)
+        self.run_mode(task)
+        task._verify_pending_popular.assert_called_once_with('热门丙', AreaBossFloor.NORMAL_LV1)
+        task.start_fight.assert_not_called()
         self.assertEqual(ScriptTask._load_popular_progress(self.marker, self.day)['popular'], ['热门乙', '热门丙'])
 
     def test_unknown_result_is_never_replayed(self):
@@ -134,15 +145,62 @@ class PopularAreaBossTests(unittest.TestCase):
         task.click.assert_called_once_with(task.I_FIRE)
         task.assert_has_calls([call.save_pending(), call.click(task.I_FIRE)])
 
+    def test_popular_click_rechecks_level_before_recording_or_challenging(self):
+        task = self.task()
+        self.progress.update(bounty='悬赏甲')
+        task._normal_level_one_selected.return_value = False
+        task.start_fight.side_effect = lambda **options: ScriptTask.start_fight(task, **options)
+        with self.assertRaisesRegex(AreaBossResultUnknown, '普通一级'):
+            ScriptTask._fight_daily_boss(task, self.marker, self.progress, 'popular_lv1', '热门乙')
+        task.click.assert_not_called()
+        self.assertIsNone(self.progress['pending'])
+        self.assertFalse(self.marker.exists())
+
     def test_popular_list_skips_bounty_and_unavailable_boss(self):
         task = Mock()
         task._read_detail_name.side_effect = ['悬赏甲', '已打乙', '可打丙']
         task._popular_boss_can_be_challenged.side_effect = [False, True]
         with patch('tasks.AreaBoss.script_task.time.sleep'):
             self.assertEqual(ScriptTask._open_popular_boss(task, {'悬赏甲'}), '可打丙')
-        self.assertEqual(task.ensure_one_star.call_count, 2)
+        self.assertEqual(task._ensure_popular_floor.call_args_list, [call(AreaBossFloor.NORMAL_LV1)] * 2)
         self.assertEqual(task.ui_click_until_disappear.call_count, 2)
         task.start_fight.assert_not_called()
+
+    def test_normal_level_ocr_requires_level_one_and_a_normal_slider(self):
+        task = Mock()
+        task.appear.side_effect = lambda asset: asset is task.I_AB_LEVEL_HANDLE
+        task.O_AB_NORMAL_LEVEL.ocr_single.side_effect = ['等 级 1', '1级', '一 级', 'Lv.1', '11级', '60级', '一星', '']
+        self.assertEqual([ScriptTask._normal_level_one_selected(task) for _ in range(8)],
+                         [True, True, True, True, False, False, False, False])
+        task.appear.side_effect = lambda asset: asset is task.I_AB_DIFFICULTY_JI
+        self.assertFalse(ScriptTask._normal_level_one_selected(task))
+
+    def test_normal_level_switches_from_ultra_and_confirms_after_drag(self):
+        task = Mock()
+        task._normal_level_one_selected.side_effect = [False, True, True]
+        task.I_AB_LEVEL_HANDLE.front_center.return_value = (530, 273)
+
+        def switch_to_normal(ultra):
+            self.assertFalse(ultra)
+            task.appear.side_effect = lambda asset: asset is not task.I_AB_DIFFICULTY_JI
+
+        task.appear.side_effect = lambda asset: asset is not task.I_AB_LEVEL_HANDLE
+        task.switch_difficulty.side_effect = switch_to_normal
+        with patch('tasks.AreaBoss.script_task.time.sleep'):
+            ScriptTask.ensure_normal_level_one(task)
+        task.switch_difficulty.assert_called_once_with(False)
+        task.device.swipe.assert_called_once_with((530, 273), (170, 273), duration=(0.35, 0.45),
+                                                   control_name='ab_level_left', distance_check=False)
+
+    def test_unreadable_normal_level_drags_at_most_twice_and_skips_challenge(self):
+        task = Mock()
+        task.appear.side_effect = lambda asset: asset is not task.I_AB_DIFFICULTY_JI
+        task.I_AB_LEVEL_HANDLE.front_center.return_value = (530, 273)
+        task._normal_level_one_selected.return_value = False
+        with patch('tasks.AreaBoss.script_task.time.sleep'), self.assertRaises(GameStuckError):
+            ScriptTask.ensure_normal_level_one(task)
+        self.assertEqual(task.device.swipe.call_count, 2)
+        self.assertFalse(ScriptTask._popular_boss_can_be_challenged(task))
 
     def test_one_star_requires_two_confirmed_frames(self):
         task = Mock()
@@ -152,13 +210,12 @@ class PopularAreaBossTests(unittest.TestCase):
         task.switch_to_floor_1.assert_called_once_with()
         self.assertEqual(task.screenshot.call_count, 4)
 
-    def test_wrong_star_or_unknown_reading_cannot_start_challenge(self):
+    def test_wrong_star_or_unknown_reading_cannot_confirm_legacy_floor(self):
         task = Mock()
         task._one_star_selected.return_value = False
         with patch('tasks.AreaBoss.script_task.time.sleep'):
             with self.assertRaises(GameStuckError):
                 ScriptTask.ensure_one_star(task)
-        self.assertFalse(ScriptTask._popular_boss_can_be_challenged(task))
 
     def test_selected_star_ocr_requires_an_exact_one_star_label(self):
         task = Mock()
@@ -176,6 +233,15 @@ class PopularAreaBossTests(unittest.TestCase):
         task.O_AB_GROUP_RANK.ocr_single.return_value = '第5名'
         with patch('tasks.AreaBoss.script_task.time.sleep'):
             self.assertEqual(ScriptTask._read_confirmed_group_rank(task, AreaBossFloor.ONE), 5)
+        self.assertEqual(task.screenshot.call_count, 5)
+
+    def test_normal_rank_waits_for_two_frames_of_confirmed_level_one(self):
+        task = Mock()
+        task.appear.side_effect = lambda asset: asset is task.I_AB_CLOSE_RED
+        task._normal_level_one_selected.side_effect = [False, True, False, True, True]
+        task.O_AB_GROUP_RANK.ocr_single.return_value = '第5名'
+        with patch('tasks.AreaBoss.script_task.time.sleep'):
+            self.assertEqual(ScriptTask._read_confirmed_group_rank(task, AreaBossFloor.NORMAL_LV1), 5)
         self.assertEqual(task.screenshot.call_count, 5)
 
     def test_config_routes_to_popular_without_changing_favorite_default(self):
