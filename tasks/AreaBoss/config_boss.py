@@ -14,7 +14,7 @@ class AreaBossFloor(str, Enum):
 
 class Boss(BaseModel):
     daily_bounty_and_favorite: bool = Field(default=False, description='每日最多人数悬赏和指定收藏')
-    favorite_species: str = Field(default='鲤鱼精', description='收藏鬼王名称')
+    favorite_species: str = Field(default='鲤鱼精', description='收藏鬼王名称。每日悬赏模式下留空并关闭收藏，即改打两个热门极一星')
     # boss_number: int = Field(title='Boss Number',
     #                          default=3,
     #                          description='默认为3 可选[1-3], 当你设置为三时默认你拥有全部的挑战资格，会挑战热门的前三个，\n'

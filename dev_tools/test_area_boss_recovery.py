@@ -188,6 +188,8 @@ class AreaBossRecoveryTests(unittest.TestCase):
             path.return_value.__truediv__.return_value.exists.return_value = False
             login = login_type.return_value
             login.login_with_deadline.return_value = True
+            task._recover_daily_login.side_effect = lambda: ScriptTask._recover_daily_login(task)
+            task._switch_daily_souls.side_effect = lambda soul: ScriptTask._switch_daily_souls(task, soul)
             task.attach_mock(login, 'login')
             ScriptTask.run_daily_two_bosses(task)
 
@@ -197,7 +199,8 @@ class AreaBossRecoveryTests(unittest.TestCase):
                     call.device.stuck_record_clear(), call.device.click_record_clear(),
                     call.ui_get_current_page(skip_first_screenshot=False),
                     call.ui_goto(page_shikigami_records), call.run_switch_soul(2)]
-        task.assert_has_calls(expected)
+        calls = [entry for entry in task.mock_calls if entry[0] not in ('_recover_daily_login', '_switch_daily_souls')]
+        self.assertEqual(calls[:len(expected)], expected)
         login.app_login_with_deadline.assert_not_called()
 
     def test_login_without_verified_courtyard_does_not_start_soul_switch(self):
@@ -207,6 +210,7 @@ class AreaBossRecoveryTests(unittest.TestCase):
                 patch('tasks.Restart.login.LoginHandler') as login_type:
             path.return_value.__truediv__.return_value.exists.return_value = False
             login_type.return_value.login_with_deadline.return_value = True
+            task._recover_daily_login.side_effect = lambda: ScriptTask._recover_daily_login(task)
             ScriptTask.run_daily_two_bosses(task)
 
         task.ui_goto.assert_not_called()

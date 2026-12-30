@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from module.atom.click import RuleClick
 from module.atom.ocr import RuleOcr
+from module.config.atomicwrites import atomic_write
 from tasks.base_task import BaseTask
 from tasks.Component.GeneralBattle.general_battle import GeneralBattle
 from tasks.GameUi.game_ui import GameUi
@@ -67,8 +68,11 @@ class AreaBossResultUnknown(GameStuckError):
 
 class ScriptTask(GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
     RESULT_RECOVERY_VERSION = 'area-boss-login-handoff-v7'
+    POPULAR_DAILY_VERSION = 'area-boss-bounty-popular-v1'
     O_AB_GROUP_RANK = RuleOcr(roi=(890,415,95,85), area=(890,415,95,85),
                               mode='Single', method='Default', keyword='', name='ab_group_rank')
+    O_AB_SELECTED_STARS = RuleOcr(roi=(373,109,82,45), area=(373,109,82,45),
+                                  mode='Single', method='Default', keyword='', name='ab_selected_stars')
     # Keep both ends of the gesture inside the scrollable list.  The older
     # diagonal gestures can begin outside the list and fail to move it.
     S_BOUNTY_TO_TOP = RuleSwipe(roi_front=(1000,270,1,1), roi_back=(1000,640,1,1), mode='default', name='bounty_to_top')
@@ -107,17 +111,7 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
 
             if self.ui_get_current_page(skip_first_screenshot=False) is page_login:
                 stage = '恢复地域鬼王登录'
-                logger.warning('地域鬼王启动时处于登录界面，先恢复登录')
-                from tasks.Restart.login import LoginHandler
-                self.device.stuck_record_clear()
-                self.device.click_record_clear()
-                if not LoginHandler(config=self.config, device=self.device).login_with_deadline(label='AreaBoss'):
-                    raise GameStuckError('地域鬼王登录未确认')
-                self.device.stuck_record_clear()
-                self.device.click_record_clear()
-                if self.ui_get_current_page(skip_first_screenshot=False) is not page_main:
-                    raise GameStuckError('地域鬼王登录后未确认回到庭院')
-                logger.info('地域鬼王登录恢复：已确认庭院，继续任务导航')
+                self._recover_daily_login()
                 stage = '准备地域鬼王'
 
             if progress == f'{day}:first_complete':
@@ -131,13 +125,7 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
                 return
             soul = self.config.area_boss.switch_soul
             if soul.enable or soul.enable_switch_by_name:
-                if not self.ui_goto(page_shikigami_records):
-                    raise GameStuckError('无法进入式神录切换御魂')
-                if soul.enable:
-                    self.run_switch_soul(soul.switch_group_team)
-                if soul.enable_switch_by_name:
-                    self.run_switch_soul_by_name(soul.group_name, soul.team_name)
-                self.ui_get_current_page()
+                self._switch_daily_souls(soul)
             if not self.enter_area_boss():
                 raise GameStuckError('无法进入地域鬼王')
 
@@ -181,6 +169,164 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
             logger.exception(f'地域鬼王失败：{stage}: {error}')
             self.notify_daily_failure(stage, error)
             self.schedule_daily_area_boss(False)
+
+    def _recover_daily_login(self):
+        logger.warning('地域鬼王启动时处于登录界面，先恢复登录')
+        from tasks.Restart.login import LoginHandler
+        self.device.stuck_record_clear()
+        self.device.click_record_clear()
+        if not LoginHandler(config=self.config, device=self.device).login_with_deadline(label='AreaBoss'):
+            raise GameStuckError('地域鬼王登录未确认')
+        self.device.stuck_record_clear()
+        self.device.click_record_clear()
+        if self.ui_get_current_page(skip_first_screenshot=False) is not page_main:
+            raise GameStuckError('地域鬼王登录后未确认回到庭院')
+        logger.info('地域鬼王登录恢复：已确认庭院，继续任务导航')
+
+    def _switch_daily_souls(self, soul):
+        if not self.ui_goto(page_shikigami_records):
+            raise GameStuckError('无法进入式神录切换御魂')
+        if soul.enable:
+            self.run_switch_soul(soul.switch_group_team)
+        if soul.enable_switch_by_name:
+            self.run_switch_soul_by_name(soul.group_name, soul.team_name)
+        self.ui_get_current_page()
+
+    def run_daily_bounty_and_popular(self):
+        stage = '准备地域鬼王'
+        day = _area_boss_game_day(datetime.now(_AREA_BOSS_TIMEZONE))
+        directory = Path('config')
+        profile = self.config.config_name
+        marker = directory / f'.area_boss_{profile}_popular_progress.json'
+        try:
+            legacy = directory / f'.area_boss_{profile}_daily_progress'
+            if _read_daily_progress(legacy, day):
+                raise AreaBossResultUnknown('当前刷新周期有旧版地鬼断点，保留原进度，刷新后再启用新流程')
+            progress = self._load_popular_progress(marker, day)
+            pending = progress['pending']
+            if pending:
+                stage = '核对上次地域鬼王战绩'
+                kind, name = pending
+                if kind == 'bounty':
+                    self._verify_pending_bounty(name)
+                else:
+                    self._verify_pending_popular(name)
+                self._record_daily_boss_win(marker, progress, kind, name)
+
+            if not progress['bounty'] or len(progress['popular']) < 2:
+                stage = '准备地域鬼王'
+                if self.ui_get_current_page(skip_first_screenshot=False) is page_login:
+                    self._recover_daily_login()
+                soul = self.config.area_boss.switch_soul
+                if not (progress['bounty'] or progress['popular']) and (soul.enable or soul.enable_switch_by_name):
+                    self._switch_daily_souls(soul)
+                if not self.enter_area_boss():
+                    raise GameStuckError('无法进入地域鬼王')
+
+            if not progress['bounty']:
+                stage = '挑战悬赏极十星'
+                bounty = self.open_maximum_bounty()
+                self.ensure_ten_stars_preserving_debuffs()
+                self._fight_daily_boss(marker, progress, 'bounty', bounty)
+
+            stage = '挑战两个不同的热门鬼王极一星'
+            excluded = {progress['bounty'], *progress['popular']}
+            while len(progress['popular']) < 2:
+                name = self._open_popular_boss(excluded)
+                self._fight_daily_boss(marker, progress, 'popular', name)
+                excluded.add(name)
+
+            self.go_back()
+            logger.info('地域鬼王完成：悬赏极十星 %s，热门极一星 %s',
+                        progress['bounty'], '、'.join(progress['popular']))
+            self.schedule_daily_area_boss(True)
+        except GameSessionExpiredError:
+            raise
+        except (AreaBossResultUnknown, NoEligibleBounty) as error:
+            logger.warning('地域鬼王暂缓核对：%s', error)
+            self.schedule_daily_area_boss(False)
+        except Exception as error:
+            logger.exception(f'地域鬼王失败：{stage}: {error}')
+            self.notify_daily_failure(stage, error)
+            self.schedule_daily_area_boss(False)
+
+    @staticmethod
+    def _load_popular_progress(marker, day):
+        fresh = {'day': day.isoformat(), 'bounty': '', 'popular': [], 'pending': None}
+        if not marker.exists():
+            return fresh
+        try:
+            progress = json.loads(marker.read_text(encoding='utf-8'))
+            if datetime.strptime(progress['day'], '%Y-%m-%d').date() < day:
+                return fresh
+            bounty = progress['bounty']
+            popular = progress['popular']
+            pending = progress['pending']
+            if (progress['day'] == fresh['day'] and isinstance(bounty, str)
+                    and isinstance(popular, list) and len(popular) <= 2
+                    and (bounty or not popular)
+                    and all(isinstance(name, str) and name for name in popular)
+                    and len(set(popular)) == len(popular) and bounty not in popular
+                    and (pending is None or (isinstance(pending, list) and len(pending) == 2
+                         and isinstance(pending[1], str) and pending[1]
+                         and pending[1] not in [bounty, *popular]
+                         and ((pending[0] == 'bounty' and not bounty)
+                              or (pending[0] == 'popular' and bounty and len(popular) < 2))))):
+                return progress
+        except (ValueError, KeyError, TypeError):
+            pass
+        raise AreaBossResultUnknown('热门地鬼断点无法核验，已保留文件和挑战记录')
+
+    @staticmethod
+    def _save_popular_progress(marker, progress):
+        with atomic_write(marker, overwrite=True, encoding='utf-8') as stream:
+            json.dump(progress, stream, ensure_ascii=False, indent=2)
+
+    def _record_daily_boss_win(self, marker, progress, kind, name):
+        if kind == 'bounty':
+            progress['bounty'] = name
+        else:
+            progress['popular'].append(name)
+        progress['pending'] = None
+        self._save_popular_progress(marker, progress)
+
+    def _fight_daily_boss(self, marker, progress, kind, name):
+        def record_pending():
+            if progress['day'] != _area_boss_game_day(datetime.now(_AREA_BOSS_TIMEZONE)).isoformat():
+                raise AreaBossResultUnknown('地域鬼王已于 06:00 刷新，本次不挑战，重试时重新扫描')
+            progress['pending'] = [kind, name]
+            self._save_popular_progress(marker, progress)
+
+        if not self.start_fight(before_challenge=record_pending):
+            progress['pending'] = None
+            self._save_popular_progress(marker, progress)
+            raise AreaBossDefeated(f'{name} 挑战失败')
+        self._record_daily_boss_win(marker, progress, kind, name)
+        if not self.wait_until_appear(self.I_AB_CLOSE_RED, wait_time=25):
+            raise GameStuckError('战斗已记录胜利，尚未确认返回鬼王详情')
+        self.ui_click_until_disappear(self.I_AB_CLOSE_RED, interval=1)
+
+    def _verify_pending_popular(self, expected):
+        self.screenshot()
+        if self.is_in_real_battle(False) or self.battle_result_visible() or self.is_in_prepare(False):
+            raise AreaBossResultUnknown('当前还有战斗画面，暂缓核对原热门战绩')
+        on_detail = self.appear(self.I_AB_CLOSE_RED)
+        if not on_detail or self._read_detail_name() != expected:
+            if on_detail:
+                self.ui_click_until_disappear(self.I_AB_CLOSE_RED, interval=1)
+            if self.ui_get_current_page(skip_first_screenshot=False) is page_login:
+                raise GameSessionExpiredError('核对地域鬼王战绩前需要恢复登录')
+            if not self.enter_area_boss():
+                raise AreaBossResultUnknown('核对热门战绩时无法进入地域鬼王地图')
+            self._open_popular_boss(set(), expected=expected)
+        else:
+            self.ensure_one_star()
+        rank = self._read_confirmed_group_rank(AreaBossFloor.ONE)
+        if rank is None:
+            self.go_back()
+            raise AreaBossResultUnknown(f'{expected}：未读到极一星小组名次，已保留断点')
+        logger.info('已从游戏战绩补记热门完成：%s，极一星小组第 %s 名', expected, rank)
+        self.ui_click_until_disappear(self.I_AB_CLOSE_RED, interval=1)
 
     def _legacy_pending_bounty(self, marker, day):
         """Bind a name-less marker to the same worker's preflight immediately before it."""
@@ -241,13 +387,15 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
         if self._read_detail_name() != expected:
             raise AreaBossResultUnknown(f'极难度详情与原悬赏不符：{expected}')
 
-    def _read_confirmed_group_rank(self):
+    def _read_confirmed_group_rank(self, floor=AreaBossFloor.TEN):
         previous = None
         for _ in range(5):
             self.screenshot()
             rank = None
             if (self.appear(self.I_AB_CLOSE_RED) and self.appear(self.I_AB_DIFFICULTY_JI)
-                    and self.appear(self.I_AB_SELECTED_TEN) and not self.appear(self.I_AB_GROUP_RANK_NONE)):
+                    and not self.appear(self.I_AB_GROUP_RANK_NONE)
+                    and (self._one_star_selected() if floor is AreaBossFloor.ONE
+                         else self.appear(self.I_AB_SELECTED_TEN))):
                 raw = self.O_AB_GROUP_RANK.ocr_single(self.device.image) or ''
                 match = re.fullmatch(r'(?:第)?([1-9][0-9]{0,4})(?:名)?', re.sub(r'\s+', '', raw))
                 if match:
@@ -480,6 +628,77 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
             self.ui_click_until_disappear(self.I_AB_CLOSE_RED, interval=1)
         raise GameStuckError(f'两个收藏中未能确认 {expected}')
 
+    def _open_popular_boss(self, excluded, expected=None):
+        positions = (
+            (self.S_BOUNTY_TO_TOP, (self.C_AB_BOSS_PHOTO_1, self.C_AB_BOSS_PHOTO_2,
+                                    self.C_AB_BOSS_PHOTO_3)),
+            (self.S_BOUNTY_TO_BOTTOM, (self.C_AB_BOSS_PHOTO_MINUS_3, self.C_AB_BOSS_PHOTO_MINUS_2,
+                                       self.C_AB_BOSS_PHOTO_MINUS_1)),
+        )
+        visited = set(excluded)
+        for direction, entries in positions:
+            for position in entries:
+                self.open_filter()
+                self.switch_to_famous()
+                for _ in range(2):
+                    self.swipe(direction)
+                    time.sleep(0.5)
+                self.screenshot()
+                if not self.appear(self.I_AB_FILTER_TITLE_FAMOUS):
+                    continue
+                self.click(position)
+                if not self.wait_until_appear(self.I_AB_CLOSE_RED, wait_time=4):
+                    continue
+                try:
+                    name = self._read_detail_name()
+                    if name not in visited and (expected is None or name == expected):
+                        self.ensure_one_star()
+                        if expected is not None or self._popular_boss_can_be_challenged():
+                            logger.info('已确认热门鬼王：%s，极一星', name)
+                            return name
+                        visited.add(name)
+                except GameStuckError as error:
+                    logger.warning('热门鬼王详情未确认，检查下一项：%s', error)
+                self.ui_click_until_disappear(self.I_AB_CLOSE_RED, interval=1)
+        if expected is not None:
+            raise AreaBossResultUnknown(f'热门榜未能重新打开原鬼王：{expected}')
+        raise GameStuckError('未找到可核验且未挑战的热门极一星鬼王')
+
+    def _one_star_selected(self):
+        if self.appear(self.I_AB_JI_FLOOR_LIST_CHECK):
+            return False
+        text = self.O_AB_SELECTED_STARS.ocr_single(self.device.image) or ''
+        return re.sub(r'\s+', '', str(text)) in {'壹星', '一星', '1星'}
+
+    def ensure_one_star(self):
+        if not self.supports_ultra_difficulty():
+            raise GameStuckError('无法确认热门鬼王支持极难度')
+        if not self.appear(self.I_AB_DIFFICULTY_JI):
+            self.switch_difficulty(True)
+        if not self._one_star_selected():
+            self.switch_to_floor_1()
+        confirmed = 0
+        for _ in range(6):
+            self.screenshot()
+            if (self.appear(self.I_AB_CLOSE_RED) and self.appear(self.I_AB_DIFFICULTY_JI)
+                    and self._one_star_selected()):
+                confirmed += 1
+                if confirmed == 2:
+                    return
+            else:
+                confirmed = 0
+            time.sleep(0.3)
+        raise GameStuckError('未能连续确认热门鬼王为极一星')
+
+    def _popular_boss_can_be_challenged(self):
+        for _ in range(2):
+            self.screenshot()
+            if not (self.appear(self.I_AB_CLOSE_RED) and self.appear(self.I_FIRE)
+                    and self.appear(self.I_AB_DIFFICULTY_JI) and self._one_star_selected()
+                    and self.appear(self.I_AB_GROUP_RANK_NONE)):
+                return False
+        return True
+
     def _debuff_mask(self):
         template = self.I_AB_DEBUFF_CHECK.image
         result = []
@@ -567,6 +786,11 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
         # 直接手动关闭这个锁定阵容的设置
         self.config.area_boss.general_battle.lock_team_enable = False
         con = self.config.area_boss.boss
+
+        if con.daily_bounty_and_favorite and not con.use_collect and not con.favorite_species:
+            logger.info('AreaBoss daily logic: %s', self.POPULAR_DAILY_VERSION)
+            self.run_daily_bounty_and_popular()
+            raise TaskEnd('AreaBoss')
 
         if con.daily_bounty_and_favorite:
             logger.info('AreaBoss daily logic: %s', self.RESULT_RECOVERY_VERSION)
@@ -729,7 +953,7 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
         self.ui_click_until_disappear(self.I_AB_CLOSE_RED, interval=1)
         return result
 
-    def start_fight(self) -> bool:
+    def start_fight(self, *, before_challenge=None) -> bool:
         deadline = time.monotonic() + 15
         challenge_sent = False
         while time.monotonic() < deadline:
@@ -739,7 +963,12 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
                 if self.is_in_prepare(False) or self.is_in_real_battle(False):
                     return self.run_general_battle(self.config.area_boss.general_battle)
             elif on_detail and not challenge_sent:
-                challenge_sent = self.appear_then_click(self.I_FIRE)
+                if before_challenge is None:
+                    challenge_sent = self.appear_then_click(self.I_FIRE)
+                elif self.appear(self.I_FIRE):
+                    before_challenge()
+                    self.click(self.I_FIRE)
+                    challenge_sent = True
             time.sleep(0.3)
         self.device.save_screenshot(genre='area_boss_entry_unconfirmed', interval=60)
         raise AreaBossResultUnknown('挑战后未确认进入战斗，已停止点击并保留进度' if challenge_sent
@@ -823,18 +1052,19 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
         """
             更改层数为一层
         """
-        # _Floor = ["壹星", "贰星", "叁星", "肆星", "伍星", "陆星", "柒星", "捌星", "玖星", "拾星"]
-        # 打开选择列表
-        self.ui_click(self.C_AB_JI_FLOOR_SELECTED, self.I_AB_JI_FLOOR_LIST_CHECK, interval=3)
-        while 1:
+        if not self.ui_click(self.C_AB_JI_FLOOR_SELECTED, self.I_AB_JI_FLOOR_LIST_CHECK,
+                             interval=3, timeout=8):
+            raise GameStuckError('极难度星级列表未确认打开')
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
             self.screenshot()
-            if self.appear(self.I_AB_JI_FLOOR_ONE):
-                self.click(self.I_AB_JI_FLOOR_ONE)
-                logger.info("Switch to floor 1")
-                break
-            self.swipe(self.S_AB_FLOOR_DOWN, interval=1)
-            # 等待滑动动画
-            self.wait_until_appear(self.I_AB_JI_FLOOR_ONE, False, 1)
+            if self.appear(self.I_AB_JI_FLOOR_LIST_CHECK):
+                if self.appear_then_click(self.I_AB_JI_FLOOR_ONE):
+                    logger.info("Switch to floor 1")
+                    return
+                self.swipe(self.S_AB_FLOOR_DOWN, interval=1)
+            time.sleep(0.3)
+        raise GameStuckError('星级列表中未确认极一星选项')
 
     def switch_to_floor_10(self):
         """
@@ -1047,13 +1277,15 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
                 continue
 
     def switch_to_famous(self):
-        while 1:
+        deadline = time.monotonic() + 12
+        while time.monotonic() < deadline:
             self.screenshot()
             if self.appear(self.I_AB_FILTER_TITLE_FAMOUS):
-                break
+                return
             if self.appear(self.I_AB_FILTER_OPENED):
-                self.click(self.C_AB_FAMOUS_BTN, 1.5)
-                continue
+                self.click(self.C_AB_FAMOUS_BTN, interval=1.5)
+            time.sleep(0.3)
+        raise GameStuckError('热门鬼王榜未确认打开')
 
     def switch_to_reward(self):
         self.open_filter()
