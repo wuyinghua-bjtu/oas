@@ -1,7 +1,8 @@
 # This Python file uses the following encoding: utf-8
 # @author runhey
 # github https://github.com/runhey
-from time import sleep
+import re
+from time import monotonic, sleep
 from datetime import timedelta, datetime, time
 from cached_property import cached_property
 
@@ -21,9 +22,22 @@ from tasks.GuildQuickParticipation.kirin import open_guild, open_hunt_entry, HUN
 from tasks.GuildQuickParticipation.netherworld import wait_step, open_activity, click
 
 
+KIRIN_DAMAGE_LIMIT = 40_000_000
+KIRIN_DAMAGE_GATE_VERSION = 'kirin-final-30s-damage-v1'
+
+
+def kirin_hud_reader(name, roi):
+    reader = RuleOcr(roi=roi, area=roi, mode='Single', method='Default', keyword='', name=name)
+    reader.score = 0.85
+    return reader
+
+
 class ScriptTask(GameUi, GeneralBattle, GeneralInvite, SwitchSoul, HuntAssets):
     kirin_day = True  # 不是麒麟就是阴界之门
     tomorrow_kirin_day = True  # 明天是麒麟还是阴界之门
+    O_KIRIN_CLOCK = kirin_hud_reader('kirin_clock', (1100, 50, 172, 49))
+    O_KIRIN_SCORE_LABEL = kirin_hud_reader('kirin_score_label', (28, 90, 157, 43))
+    O_KIRIN_SCORE = kirin_hud_reader('kirin_score', (10, 114, 350, 66))
 
     def run(self):
         self.con_time = self.config.hunt.hunt_time
@@ -63,7 +77,9 @@ class ScriptTask(GameUi, GeneralBattle, GeneralInvite, SwitchSoul, HuntAssets):
             self.set_next_run('Hunt', finish=True, server=False, target=datetime.now() + timedelta(minutes=30))
             raise TaskEnd('Hunt')
         if self.kirin_day:
-            self.kirin()
+            if self.kirin() is False:
+                self.set_next_run('Hunt', finish=True, success=False, server=False)
+                raise TaskEnd('Hunt failed')
         else:
             self.netherworld()
         sleep(1)
@@ -125,6 +141,7 @@ class ScriptTask(GameUi, GeneralBattle, GeneralInvite, SwitchSoul, HuntAssets):
 
     def kirin(self):
         logger.hr('kirin', 2)
+        logger.info('麒麟低伤害退出规则已加载：%s', KIRIN_DAMAGE_GATE_VERSION)
         while 1:
             self.screenshot()
             if self.appear(self.I_PREPARE_HIGHLIGHT):
@@ -142,7 +159,7 @@ class ScriptTask(GameUi, GeneralBattle, GeneralInvite, SwitchSoul, HuntAssets):
                 self.ui_click_until_disappear(self.I_UI_BACK_YELLOW)
                 return
         logger.info('Start battle')
-        self.run_general_battle(self.config.hunt.kirin_battle_config)
+        return self.run_general_battle(self.config.hunt.kirin_battle_config)
 
     def netherworld(self):
         logger.hr('netherworld', 2)
@@ -182,6 +199,23 @@ class ScriptTask(GameUi, GeneralBattle, GeneralInvite, SwitchSoul, HuntAssets):
         logger.info('Start battle')
         self.run_general_battle(self.config.hunt.netherworld_battle_config)
 
+    def kirin_final_damage(self):
+        image = self.device.image
+        if image is None or image.shape[:2] != (720, 1280):
+            return None
+
+        clock = self.O_KIRIN_CLOCK.ocr_single_line(image).strip()
+        match = re.fullmatch(r'00[:：.]([0-5][0-9])', clock)
+        if match is None or not 1 <= int(match[1]) <= 30:
+            return None
+        label = self.O_KIRIN_SCORE_LABEL.ocr_single_line(image)
+        if ''.join(label.split()) != '当前成绩':
+            return None
+        score = self.O_KIRIN_SCORE.ocr_single_line(image).strip()
+        if not re.fullmatch(r'[0-9]{1,11}', score):
+            return None
+        return int(match[1]), int(score)
+
     def battle_wait(self, random_click_swipt_enable: bool) -> bool:
         """
         重写，
@@ -200,6 +234,9 @@ class ScriptTask(GameUi, GeneralBattle, GeneralInvite, SwitchSoul, HuntAssets):
         logger.info("Start battle process")
         stuck_timer = Timer(180)
         stuck_timer.start()
+        check_kirin_damage = self.kirin_day
+        previous_damage = None
+        next_damage_check = 0
         while 1:
             self.screenshot()
             if self.appear(self.I_WIN):
@@ -214,7 +251,26 @@ class ScriptTask(GameUi, GeneralBattle, GeneralInvite, SwitchSoul, HuntAssets):
             if self.appear_then_click(self.I_PREPARE_HIGHLIGHT, interval=1.5):
                 logger.info('Netherworld click prepare after maybe failed')
                 self.device.stuck_record_add('BATTLE_STATUS_S')
+                previous_damage = None
                 continue
+            if check_kirin_damage and monotonic() >= next_damage_check:
+                next_damage_check = monotonic() + 1
+                reading = self.kirin_final_damage()
+                if reading is not None:
+                    seconds_left, damage = reading
+                    if damage > KIRIN_DAMAGE_LIMIT:
+                        check_kirin_damage = False
+                    elif (previous_damage is not None
+                          and 0 < previous_damage[0] - seconds_left <= 5
+                          and previous_damage[1] <= damage):
+                        check_kirin_damage = False
+                        self.device.app_stop()
+                        if not self.device.app_is_running():
+                            logger.warning('狩猎战失败：剩余 %s 秒，伤害 %s 未超过 %s，已退出游戏',
+                                           seconds_left, damage, KIRIN_DAMAGE_LIMIT)
+                            return False
+                        logger.error('麒麟低伤害退出后游戏仍在前台，等待本场结算')
+                previous_damage = reading
             # 如果三分钟还没打完，再延长五分钟
             if stuck_timer and stuck_timer.reached():
                 stuck_timer = None
