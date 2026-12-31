@@ -185,6 +185,47 @@ def configure(self):
     logger.info('FindJade recognized black-gold quest board; installed isolated layout rules')
 
 
+def dismiss_new_year_overlay(task, dismissed):
+    image = task.device.image
+    if getattr(image, 'shape', ())[:2] != (720, 1280):
+        return False
+
+    if 'dialogue' not in dismissed:
+        skip_box = (1100, 15, 175, 75)
+        skip_reader = RuleOcr(roi=skip_box, area=skip_box, mode='Full', method='Default',
+                              keyword='', name='findjade_new_year_skip')
+        buttons = [row for row in skip_reader.detect_and_ocr(image, logDisplay=False)
+                   if ''.join(row.ocr_text.split()) == '跳过']
+        if len(buttons) == 1:
+            dialogue_box = (200, 575, 930, 130)
+            dialogue_reader = RuleOcr(roi=dialogue_box, area=dialogue_box, mode='Full', method='Default',
+                                      keyword='', name='findjade_new_year_dialogue')
+            dialogue = ''.join(''.join(row.ocr_text.split()) for row in
+                               dialogue_reader.detect_and_ocr(image, logDisplay=False))
+            if '源博雅' in dialogue and '新年的祝愿' in dialogue:
+                points = buttons[0].box
+                center_x = skip_box[0] + int(sum(point[0] for point in points) / len(points))
+                center_y = skip_box[1] + int(sum(point[1] for point in points) / len(points))
+                if 1100 <= center_x < 1275 and 15 <= center_y < 90:
+                    task.device.click(center_x, center_y, control_name='findjade_skip_new_year_dialogue')
+                    dismissed.add('dialogue')
+                    logger.info('FindJade new-year-overlay-v1: skipped verified courtyard dialogue')
+                    return True
+
+    if 'letter' not in dismissed and task.appear(task.I_UI_BACK_RED):
+        letter_box = (185, 100, 925, 560)
+        letter_reader = RuleOcr(roi=letter_box, area=letter_box, mode='Full', method='Default',
+                                keyword='', name='findjade_new_year_letter')
+        letter = ''.join(''.join(row.ocr_text.split()) for row in
+                         letter_reader.detect_and_ocr(image, logDisplay=False))
+        if '新年愿望' in letter and any(marker in letter for marker in ('寮办敬上', '随信附赠')):
+            if task.appear_then_click(task.I_UI_BACK_RED, interval=1.5):
+                dismissed.add('letter')
+                logger.info('FindJade new-year-overlay-v1: closed verified letter via red back button')
+                return True
+    return False
+
+
 def open_cooperation_board(self):
     self.screenshot()
     if self.appear(DETAIL_CLOSE):
@@ -202,6 +243,7 @@ def open_cooperation_board(self):
         self.ui_goto(page_main)
     deadline=monotonic()+35
     clicked_at=None
+    dismissed=set()
     while monotonic()<deadline:
         self.screenshot()
         if board_visible(self):
@@ -210,6 +252,8 @@ def open_cooperation_board(self):
         if not getattr(self,'black_gold_skin',False) and (
                 self.appear(self.I_TRACE_ENABLE) or self.appear(self.I_TRACE_DISABLE)):
             return True
+        if dismiss_new_year_overlay(self, dismissed):
+            continue
         if clicked_at is not None and monotonic()-clicked_at<7:
             continue
         if self.appear_then_click(self.I_WQ_SEAL,interval=2):
