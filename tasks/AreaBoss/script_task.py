@@ -30,6 +30,7 @@ from typing import List
 
 _AREA_BOSS_TIMEZONE = timezone(timedelta(hours=8))
 _AREA_BOSS_RESET_OFFSET = timedelta(hours=6)
+_NORMAL_LV1_HANDLE_CENTER = (186, 284)
 
 
 def _area_boss_game_day(moment):
@@ -68,13 +69,11 @@ class AreaBossResultUnknown(GameStuckError):
 
 class ScriptTask(GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
     RESULT_RECOVERY_VERSION = 'area-boss-login-handoff-v7'
-    POPULAR_DAILY_VERSION = 'area-boss-bounty-popular-normal-lv1-v2'
+    POPULAR_DAILY_VERSION = 'area-boss-bounty-popular-normal-lv1-v3'
     O_AB_GROUP_RANK = RuleOcr(roi=(890,415,95,85), area=(890,415,95,85),
                               mode='Single', method='Default', keyword='', name='ab_group_rank')
     O_AB_SELECTED_STARS = RuleOcr(roi=(373,109,82,45), area=(373,109,82,45),
                                   mode='Single', method='Default', keyword='', name='ab_selected_stars')
-    O_AB_NORMAL_LEVEL = RuleOcr(roi=(300,160,110,100), area=(300,160,110,100),
-                                mode='Single', method='Default', keyword='', name='ab_normal_level')
     # Keep both ends of the gesture inside the scrollable list.  The older
     # diagonal gestures can begin outside the list and fail to move it.
     S_BOUNTY_TO_TOP = RuleSwipe(roi_front=(1000,270,1,1), roi_back=(1000,640,1,1), mode='default', name='bounty_to_top')
@@ -676,12 +675,16 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
         else:
             self.ensure_normal_level_one()
 
+    def _normal_level_handle_center(self):
+        if (not self.appear(self.I_AB_DIFFICULTY_NORMAL) or self.appear(self.I_AB_DIFFICULTY_JI)
+                or not self.appear(self.I_AB_LEVEL_HANDLE)):
+            return None
+        return self.I_AB_LEVEL_HANDLE.front_center()
+
     def _normal_level_one_selected(self):
-        if self.appear(self.I_AB_DIFFICULTY_JI) or not self.appear(self.I_AB_LEVEL_HANDLE):
-            return False
-        raw = self.O_AB_NORMAL_LEVEL.ocr_single(self.device.image) or ''
-        label = re.sub(r'\s+', '', str(raw)).upper()
-        return re.fullmatch(r'(?:1级?|一级|(?:挑战)?等级[:：]?1级?|LV\.?1)', label) is not None
+        center = self._normal_level_handle_center()
+        minimum_x, track_y = _NORMAL_LV1_HANDLE_CENTER
+        return center is not None and abs(center[0] - minimum_x) <= 1 and abs(center[1] - track_y) <= 2
 
     def ensure_normal_level_one(self):
         self.screenshot()
@@ -697,14 +700,16 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
                     return
             else:
                 consecutive = 0
-                if (remaining_drags and self.appear(self.I_AB_CLOSE_RED)
-                        and not self.appear(self.I_AB_DIFFICULTY_JI) and self.appear(self.I_AB_LEVEL_HANDLE)):
-                    handle_x, handle_y = self.I_AB_LEVEL_HANDLE.front_center()
-                    if handle_x >= 180:
-                        self.device.swipe((handle_x, handle_y), (170, handle_y), duration=(0.35, 0.45),
+                if remaining_drags and self.appear(self.I_AB_CLOSE_RED):
+                    center = self._normal_level_handle_center()
+                    minimum_x, track_y = _NORMAL_LV1_HANDLE_CENTER
+                    if center is not None and center[0] > minimum_x + 1 and abs(center[1] - track_y) <= 2:
+                        self.device.swipe(center, (170, center[1]), duration=(0.35, 0.45),
                                           control_name='ab_level_left', distance_check=False)
                         remaining_drags -= 1
             time.sleep(0.4)
+        if self.appear(self.I_AB_CLOSE_RED) and self.appear(self.I_AB_LEVEL_HANDLE):
+            self.device.save_screenshot(genre='area_boss_normal_level_unconfirmed', interval=60)
         raise GameStuckError('未能连续确认热门鬼王为普通一级')
 
     def _one_star_selected(self):

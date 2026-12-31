@@ -166,19 +166,27 @@ class PopularAreaBossTests(unittest.TestCase):
         self.assertEqual(task.ui_click_until_disappear.call_count, 2)
         task.start_fight.assert_not_called()
 
-    def test_normal_level_ocr_requires_level_one_and_a_normal_slider(self):
+    def test_normal_level_one_requires_the_observed_left_endpoint(self):
         task = Mock()
+        task._normal_level_handle_center.side_effect = [None, (186, 284), (187, 283),
+                                                        (192, 284), (532, 284), (186, 276)]
+        self.assertEqual([ScriptTask._normal_level_one_selected(task) for _ in range(6)],
+                         [False, True, True, False, False, False])
+
+    def test_slider_position_requires_positive_normal_mode_and_handle_matches(self):
+        task = Mock()
+        task.I_AB_LEVEL_HANDLE.front_center.return_value = (186, 284)
+        task.appear.side_effect = lambda asset: asset in (task.I_AB_DIFFICULTY_NORMAL, task.I_AB_LEVEL_HANDLE)
+        self.assertEqual(ScriptTask._normal_level_handle_center(task), (186, 284))
         task.appear.side_effect = lambda asset: asset is task.I_AB_LEVEL_HANDLE
-        task.O_AB_NORMAL_LEVEL.ocr_single.side_effect = ['等 级 1', '1级', '一 级', 'Lv.1', '11级', '60级', '一星', '']
-        self.assertEqual([ScriptTask._normal_level_one_selected(task) for _ in range(8)],
-                         [True, True, True, True, False, False, False, False])
+        self.assertIsNone(ScriptTask._normal_level_handle_center(task))
         task.appear.side_effect = lambda asset: asset is task.I_AB_DIFFICULTY_JI
-        self.assertFalse(ScriptTask._normal_level_one_selected(task))
+        self.assertIsNone(ScriptTask._normal_level_handle_center(task))
 
     def test_normal_level_switches_from_ultra_and_confirms_after_drag(self):
         task = Mock()
         task._normal_level_one_selected.side_effect = [False, True, True]
-        task.I_AB_LEVEL_HANDLE.front_center.return_value = (530, 273)
+        task._normal_level_handle_center.return_value = (532, 284)
 
         def switch_to_normal(ultra):
             self.assertFalse(ultra)
@@ -189,18 +197,30 @@ class PopularAreaBossTests(unittest.TestCase):
         with patch('tasks.AreaBoss.script_task.time.sleep'):
             ScriptTask.ensure_normal_level_one(task)
         task.switch_difficulty.assert_called_once_with(False)
-        task.device.swipe.assert_called_once_with((530, 273), (170, 273), duration=(0.35, 0.45),
+        task.device.swipe.assert_called_once_with((532, 284), (170, 284), duration=(0.35, 0.45),
                                                    control_name='ab_level_left', distance_check=False)
 
-    def test_unreadable_normal_level_drags_at_most_twice_and_skips_challenge(self):
+    def test_normal_level_drags_at_most_twice_without_reaching_endpoint(self):
         task = Mock()
         task.appear.side_effect = lambda asset: asset is not task.I_AB_DIFFICULTY_JI
-        task.I_AB_LEVEL_HANDLE.front_center.return_value = (530, 273)
+        task._normal_level_handle_center.return_value = (532, 284)
         task._normal_level_one_selected.return_value = False
         with patch('tasks.AreaBoss.script_task.time.sleep'), self.assertRaises(GameStuckError):
             ScriptTask.ensure_normal_level_one(task)
         self.assertEqual(task.device.swipe.call_count, 2)
         self.assertFalse(ScriptTask._popular_boss_can_be_challenged(task))
+
+    def test_already_at_normal_level_one_never_drags(self):
+        task = Mock()
+        task.appear.side_effect = lambda asset: asset in (task.I_AB_CLOSE_RED, task.I_AB_DIFFICULTY_NORMAL,
+                                                          task.I_AB_LEVEL_HANDLE)
+        task.I_AB_LEVEL_HANDLE.front_center.return_value = (186, 284)
+        task._normal_level_handle_center.side_effect = lambda: ScriptTask._normal_level_handle_center(task)
+        task._normal_level_one_selected.side_effect = lambda: ScriptTask._normal_level_one_selected(task)
+        with patch('tasks.AreaBoss.script_task.time.sleep'):
+            ScriptTask.ensure_normal_level_one(task)
+        self.assertEqual(task.screenshot.call_count, 3)
+        task.device.swipe.assert_not_called()
 
     def test_one_star_requires_two_confirmed_frames(self):
         task = Mock()
