@@ -3,7 +3,7 @@ from copy import deepcopy
 from types import SimpleNamespace as NS
 from unittest.mock import Mock, patch
 
-from adbutils.errors import AdbTimeout
+from adbutils.errors import AdbError, AdbTimeout
 from module.exception import RequestHumanTakeover
 from tasks.GroupedAwakening.device_readiness import (
     PACKAGE, GroupDeviceNotReady, bind_game_display, ensure_group_game, group_game_display,
@@ -130,6 +130,34 @@ class GroupDeviceReadinessTests(unittest.TestCase):
         restore()
         self.assertIs(member.active_app_display_id, old)
         self.assertNotIn('_screencap_display_cache', vars(member))
+
+    @patch('tasks.GroupedAwakening.device_readiness.time.sleep')
+    def test_task_display_retries_only_the_read_after_transport_interrupt(self, sleep):
+        member = device()
+        member.adb_shell.side_effect = [AdbError('closed'), AdbError('device offline'), LAUNCHER + GAME]
+        restore = bind_game_display(member, 'member')
+        try:
+            self.assertEqual(member.active_app_display_id(), 21)
+            self.assertEqual([call.args[0] for call in member.adb_shell.call_args_list],
+                             [['dumpsys', '-t', '3', 'window', 'displays']] * 3)
+            self.assertEqual([call.args[0] for call in sleep.call_args_list], [0.5, 1.0])
+            member.adb_reconnect.assert_not_called()
+            member.app_start.assert_not_called()
+        finally:
+            restore()
+
+    @patch('tasks.GroupedAwakening.device_readiness.time.sleep')
+    def test_window_read_stops_when_offline_persists_or_serial_changes(self, sleep):
+        member = device()
+        member.adb_shell.side_effect = AdbError('device offline')
+        with self.assertRaises(GroupDeviceNotReady):
+            group_game_display(member, 'member')
+        self.assertEqual(member.adb_shell.call_count, 3)
+        member.adb_shell.reset_mock()
+        sleep.side_effect = lambda _: setattr(member, 'serial', '127.0.0.1:12002')
+        with self.assertRaisesRegex(GroupDeviceNotReady, '设备绑定'):
+            group_game_display(member, 'member')
+        member.adb_shell.assert_called_once()
 
     def test_uncertain_rounds_preserve_evidence_without_replay(self):
         pending = {'completed': 4, 'battle_in_progress': True, 'active_round': 5,

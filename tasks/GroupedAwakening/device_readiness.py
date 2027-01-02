@@ -8,7 +8,7 @@ from module.logger import logger
 from tasks.GroupedAwakening.errors import BattleRecoveryUnsafe
 
 
-READINESS_VERSION = 'group-device-readiness-v2'
+READINESS_VERSION = 'group-device-readiness-v3'
 PACKAGE = 'com.netease.onmyoji'
 _DISPLAY = re.compile(r'\s*Display:\s+mDisplayId=(\d+)\b')
 _FOCUS = re.compile(r'\s*mFocusedApp=(.*)')
@@ -22,18 +22,29 @@ class GroupDeviceNotReady(GameStuckError):
         super().__init__(f'{title}：{reason}')
 
 
-def _shell(device, title, args, service, timeout=5):
-    try:
-        return device.adb_shell(args, timeout=timeout)
-    except (AdbError, OSError) as error:
-        raise GroupDeviceNotReady(title, service + '未响应（' + type(error).__name__ + '）') from error
+def _shell(device, title, args, service, timeout=5, *, retry_window_read=False):
+    serial = device.serial if retry_window_read else None
+    delays = (0.5, 1.0, None) if retry_window_read else (None,)
+    for delay in delays:
+        if retry_window_read and device.serial != serial:
+            raise GroupDeviceNotReady(title, 'ADB 设备绑定在窗口核对时变化')
+        try:
+            return device.adb_shell(args, timeout=timeout)
+        except (AdbError, OSError) as error:
+            interrupted = isinstance(error, ConnectionResetError) or (
+                isinstance(error, AdbError) and str(error).strip().casefold() in ('closed', 'device offline'))
+            if delay is None or not interrupted:
+                raise GroupDeviceNotReady(title, service + '未响应（' + type(error).__name__ + '）') from error
+            logger.warning('%s %s 的 ADB 窗口读取中断，重读原设备', READINESS_VERSION, title)
+            time.sleep(delay)
 
 
 def group_game_display(device, title, *, launcher_ok=False):
     """Require the unique game display or an explicitly allowed launcher."""
     if device.package != PACKAGE:
         raise GroupDeviceNotReady(title, '分组觉醒游戏包名不匹配')
-    output = _shell(device, title, ['dumpsys', '-t', '3', 'window', 'displays'], 'Android 窗口服务')
+    output = _shell(device, title, ['dumpsys', '-t', '3', 'window', 'displays'],
+                    'Android 窗口服务', retry_window_read=True)
     display = None
     focused_packages = set()
     matches = set()
